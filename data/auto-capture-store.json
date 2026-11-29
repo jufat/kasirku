@@ -1,0 +1,18 @@
+{
+  "JFH-B6F4DC": {
+    "channelId": "JFH-B6F4DC",
+    "secretHash": "ef5f4d940198b3bc41d6ad07e915eac404bf7e82e025c7f4e41f64551328e945",
+    "deviceLabel": "SmokeTest",
+    "createdAt": "2026-11-28T02:05:18.226Z",
+    "events": [
+      {
+        "id": "wh-1795831518257-622bb6",
+        "appName": "SeaBank",
+        "title": "Transfer Berhasil",
+        "text": "Transfer BCA Rp 250.000 Ref: SB112233",
+        "receivedAtIso": "2026-11-28T02:05:18.257Z"
+      }
+    ],
+    "lastPushAt": "2026-11-28T02:05:18.257Z"
+  }
+}

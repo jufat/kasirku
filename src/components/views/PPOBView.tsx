@@ -32,14 +32,16 @@ import {
   ShoppingCart,
   History,
   ClipboardPaste,
-  RotateCcw,
 } from 'lucide-react';
 import { usePOS } from '../../context/POSContext';
 import { PPOBCategory, PPOBPackage, PPOBTransaction } from '../../types/pos';
 import { CustomerNameLookupInput } from '../CustomerNameLookupInput';
 import { QuickReceiptImportModal } from '../QuickReceiptImportModal';
-import { AutoCaptureBanner } from '../AutoCaptureBanner';
 import { ParsedPPOBItem } from '../../utils/receiptTextParser';
+import {
+  TransactionTimelineList,
+  BackgroundActivityFeedPanel,
+} from '../TransactionActivityLogFeed';
 import {
   buildCustomerDirectory,
   searchCustomerDirectory,
@@ -102,28 +104,20 @@ export const PPOBView: React.FC = () => {
     addPPOBToCart,
     setIsMasterCartModalOpen,
     cartTotalCount,
-    autoCaptureSettings,
-    recordRushLogEntry,
     revertPPOBTransaction,
+    txActivityLogs,
+    setIsAutoCaptureModalOpen,
+    isGmailConnected,
+    webhookChannelInfo,
+    pendingAutoCaptureCount,
   } = usePOS();
 
   const isOwner = shift.cashierSlot === 'owner' || shift.role === 'owner';
 
-  const savedPpobDraft = (() => {
-    try {
-      const raw = sessionStorage.getItem('jufat_ppob_draft');
-      return raw ? JSON.parse(raw) : null;
-    } catch {
-      return null;
-    }
-  })();
-
-  const [category, setCategory] = useState<PPOBCategory>(savedPpobDraft?.category || 'pulsa');
-  const [phoneNumber, setPhoneNumber] = useState<string>(savedPpobDraft?.phoneNumber || '');
-  const [customerName, setCustomerName] = useState<string>(savedPpobDraft?.customerName || '');
-  const [selectedProvider, setSelectedProvider] = useState<string>(
-    savedPpobDraft?.selectedProvider || 'Telkomsel'
-  );
+  const [category, setCategory] = useState<PPOBCategory>('pulsa');
+  const [phoneNumber, setPhoneNumber] = useState('');
+  const [customerName, setCustomerName] = useState('');
+  const [selectedProvider, setSelectedProvider] = useState<string>('Telkomsel');
 
   // Game specific state
   const [selectedGame, setSelectedGame] = useState<string>('Mobile Legends');
@@ -157,6 +151,7 @@ export const PPOBView: React.FC = () => {
   const [pkgFormError, setPkgFormError] = useState('');
   const [checkoutError, setCheckoutError] = useState('');
   const [mobileTab, setMobileTab] = useState<'buy' | 'history'>('buy');
+  const [historyViewMode, setHistoryViewMode] = useState<'list' | 'logs'>('list');
   const [lastTxForReceipt, setLastTxForReceipt] = useState<PPOBTransaction | null>(null);
   const [isQuickImportOpen, setIsQuickImportOpen] = useState(false);
 
@@ -169,18 +164,6 @@ export const PPOBView: React.FC = () => {
 
   // Past customer lookup (PPOB, E-Wallet/ATM Mini, Agen & kontak toko)
   const lastAutoFilledNameRef = useRef<string>('');
-
-  // Auto-save PPOB draft so switching tabs when busy preserves entered number & customer
-  React.useEffect(() => {
-    try {
-      sessionStorage.setItem(
-        'jufat_ppob_draft',
-        JSON.stringify({ category, phoneNumber, customerName, selectedProvider })
-      );
-    } catch {
-      // ignore
-    }
-  }, [category, phoneNumber, customerName, selectedProvider]);
 
   const customerDirectory = useMemo(
     () =>
@@ -384,13 +367,19 @@ export const PPOBView: React.FC = () => {
     setPkgPriceInput(val > 0 ? Math.trunc(val).toLocaleString('id-ID') : '0');
   const [pkgDesc, setPkgDesc] = useState('');
 
-  // Modals for Transaction edit/delete
+  // Modals for Transaction edit/delete & timeline log
   const [editingTransaction, setEditingTransaction] = useState<PPOBTransaction | null>(null);
+  const [detailTxForLog, setDetailTxForLog] = useState<PPOBTransaction | null>(null);
   const [txToDelete, setTxToDelete] = useState<PPOBTransaction | null>(null);
 
   // Form states for Transaction Edit Modal
   const [txTargetNumber, setTxTargetNumber] = useState('');
   const [txCustomerName, setTxCustomerName] = useState('');
+  const [txStatus, setTxStatus] = useState<PPOBTransaction['status']>('sukses');
+  const [txHppInput, setTxHppInput] = useState<string>('0');
+  const txHpp = parseExactRupiah(txHppInput);
+  const setTxHpp = (val: number) =>
+    setTxHppInput(val > 0 ? Math.trunc(val).toLocaleString('id-ID') : '0');
   const [txSellingPriceInput, setTxSellingPriceInput] = useState<string>('0');
   const txSellingPrice = parseExactRupiah(txSellingPriceInput);
   const setTxSellingPrice = (val: number) =>
@@ -569,57 +558,6 @@ export const PPOBView: React.FC = () => {
     setErrorMessage('');
     setCheckoutError('');
 
-    // Mode Kilat (1-Klik Langsung Catat Tunai tanpa pop-up konfirmasi & struk)
-    if (autoCaptureSettings.rushModePpob) {
-      const providerLabel =
-        category === 'pln'
-          ? 'PLN Prepaid'
-          : category === 'pln_bulanan'
-          ? 'PLN Pascabayar'
-          : pkg.provider;
-
-      const defaultCustomerName =
-        category === 'game'
-          ? 'Player Game'
-          : category === 'pln_bulanan'
-          ? 'Pelanggan Listrik'
-          : category === 'wifi'
-          ? 'Pelanggan Wifi'
-          : 'Pelanggan PPOB';
-
-      const tx = recordPPOBTransaction(
-        category,
-        providerLabel,
-        target,
-        pkg.name,
-        pkg.hpp,
-        pkg.price,
-        customerName.trim() || defaultCustomerName,
-        'tunai',
-        target,
-        undefined,
-        undefined,
-        undefined,
-        { suppressReceiptModal: true }
-      );
-
-      recordRushLogEntry({
-        txId: tx.id,
-        domain: 'ppob',
-        source: 'rush_tap',
-        sourceApp: providerLabel,
-        summary: `${pkg.name} (${target})`,
-        customerName: tx.customerName,
-        targetNumber: target,
-        amount: pkg.price,
-      });
-
-      setLastTxForReceipt(tx);
-      setSuccessMessage(`Mode Kilat: ${pkg.name} (${target}) langsung dicatat Tunai ke Kas!`);
-      setTimeout(() => setSuccessMessage(''), 4500);
-      return;
-    }
-
     setSelectedPackageForCheckout(pkg);
     setPpobDiscount(0);
     setPpobCashReceived(pkg.price);
@@ -791,6 +729,8 @@ export const PPOBView: React.FC = () => {
     setEditingTransaction(tx);
     setTxTargetNumber(tx.targetNumber);
     setTxCustomerName(tx.customerName);
+    setTxStatus(tx.status || 'sukses');
+    setTxHpp(tx.hpp);
     setTxSellingPrice(tx.sellingPrice);
   };
 
@@ -800,12 +740,15 @@ export const PPOBView: React.FC = () => {
     if (!editingTransaction) return;
 
     const newPrice = Number(txSellingPrice) || 0;
-    const newProfit = newPrice - editingTransaction.hpp;
+    const newHpp = Number(txHpp) || 0;
+    const newProfit = newPrice - newHpp;
 
     updatePPOBTransaction({
       ...editingTransaction,
       targetNumber: txTargetNumber.trim(),
       customerName: txCustomerName.trim() || 'Pelanggan PPOB',
+      status: txStatus,
+      hpp: newHpp,
       sellingPrice: newPrice,
       profit: newProfit,
     });
@@ -1017,9 +960,6 @@ export const PPOBView: React.FC = () => {
               : 'border-b border-slate-200 bg-slate-50'
           }`}
         >
-          {/* Automation & Mode Kilat Controls + Pending/Recorded Strip */}
-          <AutoCaptureBanner domain="ppob" />
-
           {/* Quick Multi-App Receipt Import Banner Bar */}
           <div className="flex items-center justify-between gap-2 bg-white border border-slate-200 rounded-xl px-3 py-2 shadow-2xs flex-wrap">
             <div className="min-w-0">
@@ -1030,28 +970,35 @@ export const PPOBView: React.FC = () => {
                 Catat langsung dari OrderKuota, Mitra Bukalapak, Digipos, Payfazz, BRImo &amp; DANA
               </p>
             </div>
-            <div className="flex items-center gap-1.5 shrink-0">
-              {ppobTransactions[0] && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const last = ppobTransactions[0];
-                    setCategory(last.category);
-                    handlePhoneChange(last.targetNumber);
-                    setCustomerName(last.customerName);
-                    if (last.provider) setSelectedProvider(last.provider);
-                  }}
-                  className="px-2.5 py-1.5 bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-200 text-xs font-bold rounded-lg flex items-center gap-1 transition cursor-pointer whitespace-nowrap"
-                  title="Isi ulang nomor/ID pelanggan terakhir"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">Ulangi Terakhir</span>
-                </button>
-              )}
+            <div className="flex items-center gap-2 shrink-0 flex-wrap">
+              <button
+                type="button"
+                onClick={() => setIsAutoCaptureModalOpen(true)}
+                className={`min-h-[36px] px-3 py-1.5 rounded-lg border text-xs font-bold flex items-center gap-1.5 transition cursor-pointer active:scale-95 whitespace-nowrap shrink-0 ${
+                  isGmailConnected || webhookChannelInfo?.connected
+                    ? 'bg-emerald-50 hover:bg-emerald-100 border-emerald-300 text-emerald-900'
+                    : 'bg-teal-50 hover:bg-teal-100 border-teal-200 text-teal-900'
+                }`}
+              >
+                <Zap
+                  className={`w-3.5 h-3.5 shrink-0 ${
+                    isGmailConnected || webhookChannelInfo?.connected
+                      ? 'text-emerald-600'
+                      : 'text-teal-700'
+                  }`}
+                />
+                <span>Otomatis</span>
+                {pendingAutoCaptureCount > 0 && (
+                  <span className="px-1.5 py-0.5 text-[10px] font-black font-mono tabular-nums rounded bg-amber-400 text-slate-950">
+                    {pendingAutoCaptureCount}
+                  </span>
+                )}
+              </button>
+
               <button
                 type="button"
                 onClick={() => setIsQuickImportOpen(true)}
-                className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold rounded-lg flex items-center gap-1.5 transition cursor-pointer active:scale-95 whitespace-nowrap shrink-0"
+                className="min-h-[36px] px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold rounded-lg flex items-center gap-1.5 transition cursor-pointer active:scale-95 whitespace-nowrap shrink-0"
               >
                 <ClipboardPaste className="w-3.5 h-3.5 text-amber-400 shrink-0" />
                 <span>Tempel Struk Multi-App</span>
@@ -2046,24 +1993,13 @@ export const PPOBView: React.FC = () => {
                             <button
                               type="button"
                               onClick={() => handleInitiatePurchase(pkg)}
-                              className={`min-h-[38px] px-3.5 py-1.5 text-xs font-bold rounded-lg transition shadow-xs flex items-center gap-1 cursor-pointer active:scale-95 whitespace-nowrap ${
-                                autoCaptureSettings.rushModePpob
-                                  ? 'bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold'
-                                  : isGame
-                                  ? 'text-white bg-linear-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500'
-                                  : 'text-white bg-linear-to-r from-teal-600 to-emerald-600 hover:from-teal-500 hover:to-emerald-500'
+                              className={`min-h-[38px] px-3.5 py-1.5 text-xs font-bold text-white rounded-lg transition shadow-xs flex items-center gap-1 cursor-pointer active:scale-95 whitespace-nowrap ${
+                                isGame
+                                  ? 'bg-linear-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500'
+                                  : 'bg-linear-to-r from-teal-600 to-emerald-600 hover:from-teal-500 hover:to-emerald-500'
                               }`}
                             >
-                              {autoCaptureSettings.rushModePpob && <Zap className="w-3.5 h-3.5 shrink-0" />}
-                              <span>
-                                {autoCaptureSettings.rushModePpob
-                                  ? 'Catat Kilat'
-                                  : isGame
-                                  ? 'Top Up'
-                                  : isBill
-                                  ? 'Bayar'
-                                  : 'Beli'}
-                              </span>
+                              <span>{isGame ? 'Top Up' : isBill ? 'Bayar' : 'Beli'}</span>
                             </button>
                           </div>
                         </div>
@@ -2083,23 +2019,63 @@ export const PPOBView: React.FC = () => {
       <div
         className={`${
           mobileTab === 'history' ? 'flex' : 'hidden'
-        } md:flex flex-1 min-h-0 md:flex-none w-full md:w-84 bg-slate-50 flex-col md:h-full md:border-l border-slate-200 overflow-hidden shrink-0`}
+        } md:flex flex-1 min-h-0 md:flex-none w-full md:w-88 bg-slate-50 flex-col md:h-full md:border-l border-slate-200 overflow-hidden shrink-0`}
       >
-        <div className="p-4 border-b border-slate-200 bg-white flex items-center justify-between shrink-0">
-          <div>
-            <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
-              <Zap className="w-3.5 h-3.5 text-amber-500" />
-              <span>Riwayat Transaksi PPOB</span>
-            </h4>
-            <p className="text-[11px] text-slate-500">Pulsa, Game, Token & Tagihan</p>
+        <div className="p-3.5 border-b border-slate-200 bg-white space-y-2.5 shrink-0">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
+                <Zap className="w-3.5 h-3.5 text-amber-500" />
+                <span>Riwayat Transaksi PPOB</span>
+              </h4>
+              <p className="text-[11px] text-slate-500">Pulsa, Game, Token &amp; Tagihan</p>
+            </div>
+            <span className="text-[11px] font-mono tabular-nums font-bold text-slate-600">
+              {ppobTransactions.length} Total
+            </span>
           </div>
-          <span className="text-[11px] font-mono tabular-nums font-bold text-slate-600">
-            {ppobTransactions.length} Total
-          </span>
+
+          <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 rounded-lg">
+            <button
+              type="button"
+              onClick={() => setHistoryViewMode('list')}
+              className={`py-1.5 px-2.5 rounded-md text-[11px] font-semibold transition cursor-pointer whitespace-nowrap ${
+                historyViewMode === 'list'
+                  ? 'bg-white text-slate-900 shadow-2xs font-bold'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Transaksi ({ppobTransactions.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setHistoryViewMode('logs')}
+              className={`py-1.5 px-2.5 rounded-md text-[11px] font-semibold transition cursor-pointer whitespace-nowrap flex items-center justify-center gap-1 ${
+                historyViewMode === 'logs'
+                  ? 'bg-white text-slate-900 shadow-2xs font-bold'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Clock className="w-3 h-3 text-teal-600 shrink-0" />
+              <span>
+                Log Aktivitas ({txActivityLogs.filter((l) => l.domain === 'ppob').length})
+              </span>
+            </button>
+          </div>
         </div>
 
         <div className="flex-1 min-h-0 overflow-y-auto p-3 pb-24 md:pb-6 space-y-2.5">
-          {ppobTransactions.length === 0 ? (
+          {historyViewMode === 'logs' ? (
+            <BackgroundActivityFeedPanel
+              logs={txActivityLogs}
+              domain="ppob"
+              compact
+              onSelectTxId={(txId) => {
+                const found = ppobTransactions.find((t) => t.id === txId);
+                if (found) setDetailTxForLog(found);
+              }}
+            />
+          ) : ppobTransactions.length === 0 ? (
             <div className="h-48 flex flex-col items-center justify-center text-slate-400 space-y-1.5">
               <Zap className="w-8 h-8 text-slate-300" />
               <p className="text-xs font-medium">Belum ada transaksi PPOB</p>
@@ -2140,12 +2116,24 @@ export const PPOBView: React.FC = () => {
                   ? 'PLN TOKEN'
                   : tx.category.toUpperCase();
 
+              const statusColor =
+                tx.status === 'gagal'
+                  ? 'text-rose-700'
+                  : tx.status === 'proses'
+                  ? 'text-amber-700'
+                  : 'text-emerald-700';
+
+              const statusText =
+                tx.status === 'gagal' ? 'Gagal' : tx.status === 'proses' ? 'Proses' : 'Sukses';
+
+              const logCount = tx.activityLogs?.length || 0;
+
               return (
                 <div
                   key={tx.id}
                   className={`bg-white p-3 rounded-lg border shadow-xs space-y-1.5 text-xs group transition ${txBorder}`}
                 >
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 min-w-0 pr-1">
                       <span
                         className={`text-[9px] px-1 py-0.2 rounded font-bold uppercase shrink-0 ${catBadge}`}
@@ -2154,28 +2142,52 @@ export const PPOBView: React.FC = () => {
                       </span>
                       <span className="font-bold text-slate-800 truncate">{tx.packageName}</span>
                     </div>
-                    <span className="text-[10px] text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded font-mono font-bold shrink-0">
+                    <span className="text-[10px] text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded font-mono tabular-nums font-bold shrink-0">
                       +Rp {tx.profit.toLocaleString('id-ID')}
                     </span>
                   </div>
 
                   <div className="flex items-center justify-between text-[11px]">
-                    <span className="font-mono text-slate-700 font-semibold truncate max-w-[170px]">
+                    <span className="font-mono text-slate-700 font-semibold truncate max-w-[165px]">
                       {tx.targetNumber}
                     </span>
-                    <span className="text-slate-500 text-[10px] truncate max-w-[90px]">
+                    <span className="text-slate-500 text-[10px] truncate max-w-[100px]">
                       {tx.customerName}
                     </span>
                   </div>
 
-                  {/* Bottom line: Ref, Price, Print Receipt, and Action Buttons (Edit & Hapus) */}
+                  <div className="flex items-center justify-between text-[10px] text-slate-500">
+                    <div className="flex items-center gap-1.5 font-mono tabular-nums">
+                      <span className={`font-sans font-bold ${statusColor}`}>{statusText}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>{tx.date}</span>
+                    </div>
+                    {logCount > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => setDetailTxForLog(tx)}
+                        className="text-[10px] font-semibold text-teal-700 hover:underline cursor-pointer whitespace-nowrap"
+                      >
+                        {logCount} log
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Bottom line: Ref, Price, Log, Print Receipt, Edit & Hapus */}
                   <div className="flex items-center justify-between text-[10px] text-slate-400 pt-1.5 border-t border-slate-100 font-mono">
-                    <span>{tx.refNo}</span>
-                    <div className="flex items-center gap-2">
-                      <span className="font-bold text-slate-800">
+                    <span className="truncate">{tx.refNo}</span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span className="font-bold text-slate-800 tabular-nums mr-0.5">
                         Rp {tx.sellingPrice.toLocaleString('id-ID')}
                       </span>
-                      {/* Print Receipt Button */}
+                      <button
+                        type="button"
+                        onClick={() => setDetailTxForLog(tx)}
+                        className="p-1 text-slate-400 hover:text-blue-700 hover:bg-blue-50 rounded transition cursor-pointer"
+                        title="Lihat Log Aktivitas Transaksi"
+                      >
+                        <Clock className="w-3.5 h-3.5" />
+                      </button>
                       <button
                         type="button"
                         onClick={() => openReceipt(tx)}
@@ -2184,16 +2196,16 @@ export const PPOBView: React.FC = () => {
                       >
                         <Printer className="w-3.5 h-3.5" />
                       </button>
-                      {/* Edit Button */}
                       <button
+                        type="button"
                         onClick={() => openEditTransactionModal(tx)}
                         className="p-1 text-slate-400 hover:text-emerald-700 hover:bg-emerald-50 rounded transition cursor-pointer"
-                        title="Edit Data Transaksi"
+                        title="Edit Status / Nominal Transaksi"
                       >
                         <Edit2 className="w-3 h-3" />
                       </button>
-                      {/* Delete Button */}
                       <button
+                        type="button"
                         onClick={() => setTxToDelete(tx)}
                         className="p-1 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded transition cursor-pointer"
                         title="Hapus Transaksi dari Riwayat"
@@ -2432,15 +2444,16 @@ export const PPOBView: React.FC = () => {
       {/* MODAL: Edit Transaksi PPOB */}
       {editingTransaction && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-sm w-full p-5 shadow-2xl border border-slate-200 space-y-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-5 shadow-2xl border border-slate-200 space-y-4">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div>
-                <h3 className="text-sm font-bold text-slate-900">Edit Data Transaksi PPOB</h3>
+                <h3 className="text-sm font-bold text-slate-900">Edit Status &amp; Nominal PPOB</h3>
                 <p className="text-[11px] text-slate-500 font-mono">{editingTransaction.refNo}</p>
               </div>
               <button
+                type="button"
                 onClick={() => setEditingTransaction(null)}
-                className="text-slate-400 hover:text-slate-600"
+                className="text-slate-400 hover:text-slate-600 cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -2458,60 +2471,205 @@ export const PPOBView: React.FC = () => {
               </div>
 
               <div>
-                <label className="font-bold text-slate-700 block mb-1">
-                  Nomor HP / ID Akun Game *
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={txTargetNumber}
-                  onChange={(e) => setTxTargetNumber(e.target.value)}
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg font-mono focus:ring-2 focus:ring-teal-500 focus:bg-white focus:outline-none"
-                />
+                <label className="font-bold text-slate-700 block mb-1">Status Transaksi</label>
+                <div className="grid grid-cols-3 gap-1.5 p-1 bg-slate-100 rounded-lg">
+                  {[
+                    { id: 'sukses', label: 'Sukses' },
+                    { id: 'proses', label: 'Proses / Pending' },
+                    { id: 'gagal', label: 'Gagal' },
+                  ].map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setTxStatus(opt.id as PPOBTransaction['status'])}
+                      className={`py-2 px-2 rounded-md text-xs font-semibold transition cursor-pointer ${
+                        txStatus === opt.id
+                          ? 'bg-white text-slate-900 shadow-2xs font-bold'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
               </div>
 
-              <div>
-                <label className="font-bold text-slate-700 block mb-1">Nama Pelanggan / Akun</label>
-                <input
-                  type="text"
-                  value={txCustomerName}
-                  onChange={(e) => setTxCustomerName(e.target.value)}
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg focus:ring-2 focus:ring-teal-500 focus:bg-white focus:outline-none"
-                />
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="font-bold text-slate-700 block mb-1">
+                    Nomor HP / ID Pelanggan *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={txTargetNumber}
+                    onChange={(e) => setTxTargetNumber(e.target.value)}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg font-mono focus:ring-2 focus:ring-teal-500 focus:bg-white focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="font-bold text-slate-700 block mb-1">Nama Pelanggan</label>
+                  <input
+                    type="text"
+                    value={txCustomerName}
+                    onChange={(e) => setTxCustomerName(e.target.value)}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg focus:ring-2 focus:ring-teal-500 focus:bg-white focus:outline-none"
+                  />
+                </div>
               </div>
 
-              <div>
-                <label className="font-bold text-slate-700 block mb-1">Harga Jual (Rp) *</label>
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  required
-                  value={txSellingPriceInput}
-                  onChange={(e) => setTxSellingPriceInput(sanitizeRupiahInput(e.target.value))}
-                  placeholder="Cth: 157.200 atau 15335"
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg font-mono text-right font-bold text-slate-900 focus:ring-2 focus:ring-teal-500 focus:bg-white focus:outline-none"
-                />
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="font-bold text-slate-700 block mb-1">Modal / HPP (Rp) *</label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    required
+                    value={txHppInput}
+                    onChange={(e) => setTxHppInput(sanitizeRupiahInput(e.target.value))}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg font-mono text-right font-semibold text-slate-800 tabular-nums focus:ring-2 focus:ring-teal-500 focus:bg-white focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="font-bold text-slate-700 block mb-1">Harga Jual (Rp) *</label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    required
+                    value={txSellingPriceInput}
+                    onChange={(e) => setTxSellingPriceInput(sanitizeRupiahInput(e.target.value))}
+                    placeholder="Cth: 157.200 atau 15335"
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg font-mono text-right font-bold text-slate-900 tabular-nums focus:ring-2 focus:ring-teal-500 focus:bg-white focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-lg flex items-center justify-between text-xs">
+                <span className="text-slate-600 font-medium">Laba Baru (Otomatis Tercatat):</span>
+                <span className="font-mono tabular-nums font-bold text-emerald-700">
+                  +Rp {(txSellingPrice - txHpp).toLocaleString('id-ID')}
+                </span>
               </div>
 
               <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
                 <button
                   type="button"
                   onClick={() => setEditingTransaction(null)}
-                  className="px-3.5 py-1.5 border border-slate-200 rounded-lg text-slate-600 hover:bg-slate-100 font-semibold cursor-pointer"
+                  className="px-3.5 py-2 border border-slate-200 rounded-lg text-slate-600 hover:bg-slate-100 font-semibold cursor-pointer"
                 >
                   Batal
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-1.5 bg-teal-600 hover:bg-teal-500 text-white rounded-lg font-bold shadow-xs cursor-pointer"
+                  className="px-4 py-2 bg-teal-600 hover:bg-teal-500 text-white rounded-lg font-bold shadow-xs cursor-pointer"
                 >
-                  Simpan Perubahan
+                  Simpan &amp; Rekam Log
                 </button>
               </div>
             </form>
           </div>
         </div>
       )}
+
+      {/* MODAL: Detail & Histori Log Aktivitas Transaksi PPOB */}
+      {detailTxForLog && (() => {
+        const liveTx = ppobTransactions.find((t) => t.id === detailTxForLog.id) || detailTxForLog;
+        return (
+          <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+            <div className="bg-white rounded-2xl max-w-lg w-full shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[88vh]">
+              <div className="p-4 bg-slate-900 text-white flex items-center justify-between shrink-0">
+                <div className="min-w-0 pr-2">
+                  <h3 className="text-sm font-bold truncate">{liveTx.packageName}</h3>
+                  <p className="text-[11px] text-slate-300 font-mono tabular-nums">
+                    {liveTx.refNo} · {liveTx.targetNumber} · {liveTx.customerName}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setDetailTxForLog(null)}
+                  className="text-slate-400 hover:text-white cursor-pointer shrink-0"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="p-4 overflow-y-auto space-y-4 text-xs flex-1">
+                <div className="grid grid-cols-3 gap-2.5 p-3 bg-slate-50 border border-slate-200 rounded-xl">
+                  <div>
+                    <div className="text-[10px] text-slate-500 font-semibold uppercase">Status</div>
+                    <div
+                      className={`font-bold mt-0.5 ${
+                        liveTx.status === 'gagal'
+                          ? 'text-rose-700'
+                          : liveTx.status === 'proses'
+                          ? 'text-amber-700'
+                          : 'text-emerald-700'
+                      }`}
+                    >
+                      {liveTx.status === 'gagal'
+                        ? 'Gagal'
+                        : liveTx.status === 'proses'
+                        ? 'Proses / Pending'
+                        : 'Sukses'}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] text-slate-500 font-semibold uppercase">Harga Jual</div>
+                    <div className="font-mono tabular-nums font-bold text-slate-900 mt-0.5">
+                      Rp {liveTx.sellingPrice.toLocaleString('id-ID')}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] text-slate-500 font-semibold uppercase">Laba</div>
+                    <div className="font-mono tabular-nums font-bold text-emerald-700 mt-0.5">
+                      +Rp {liveTx.profit.toLocaleString('id-ID')}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
+                      <Clock className="w-3.5 h-3.5 text-teal-600" />
+                      <span>Histori Log Aktivitas Otomatis</span>
+                    </h4>
+                    <span className="text-[11px] font-mono tabular-nums text-slate-500">
+                      {(liveTx.activityLogs || []).length} entri
+                    </span>
+                  </div>
+                  <TransactionTimelineList
+                    logs={liveTx.activityLogs || []}
+                    fallbackCreatedDate={liveTx.date}
+                    fallbackSummary={`${liveTx.packageName} untuk ${liveTx.targetNumber} (${liveTx.customerName})`}
+                  />
+                </div>
+              </div>
+
+              <div className="p-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setDetailTxForLog(null)}
+                  className="px-3.5 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-100 cursor-pointer"
+                >
+                  Tutup
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = liveTx;
+                    setDetailTxForLog(null);
+                    openEditTransactionModal(target);
+                  }}
+                  className="px-4 py-2 text-xs font-bold text-white bg-teal-700 hover:bg-teal-600 rounded-lg flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Edit2 className="w-3.5 h-3.5" />
+                  <span>Ubah Status / Nominal</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* MODAL: Konfirmasi Hapus Transaksi */}
       {txToDelete && (

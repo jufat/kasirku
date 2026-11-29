@@ -27,6 +27,10 @@ import {
   CashierSlot,
   CashierProfile,
   ShiftRecord,
+  TransactionActivityLogEntry,
+  AutoCaptureSettings,
+  AutoCaptureCapturedRecord,
+  ConnectedGmailAccountInfo,
 } from '../types/pos';
 import * as XLSX from 'xlsx';
 import {
@@ -59,16 +63,27 @@ import {
   serializePriceTiersText,
 } from '../utils/tieredPricing';
 import {
-  AutoCaptureSettings,
+  buildAtmMiniCreatedLog,
+  buildPpobCreatedLog,
+  diffAtmMiniTransactionLogs,
+  diffPpobTransactionLogs,
+  buildDebtPaymentActivityLog,
+  buildTransactionDeletedActivityLog,
+} from '../utils/activityLogger';
+import {
   DEFAULT_AUTO_CAPTURE_SETTINGS,
-  PendingAutoCaptureItem,
-  AutoRecordedLogItem,
-  normalizeWebhookStoreKey,
-  computeReceiptFingerprint,
-  looksLikeTransactionReceipt,
-  parseIncomingCaptureToPending,
-} from '../utils/autoCaptureEngine';
-import { ParsedAtmMiniItem, ParsedPPOBItem } from '../utils/receiptTextParser';
+  RawNotificationInput,
+  detectAutoTransactionFromNotification,
+} from '../utils/autoTransactionDetector';
+import {
+  subscribeGmailAuthState,
+  signInForGmailAutoCapture,
+  signOutGmailAutoCapture,
+  signOutGmailAccount,
+  fetchRecentTransactionEmailsForAllAccounts,
+  hasLiveGmailToken,
+  getConnectedLiveEmails,
+} from '../utils/gmailAutoCapture';
 
 interface POSContextType {
   // Navigation & Role
@@ -194,6 +209,7 @@ interface POSContextType {
     paidAmount?: number,
     options?: { suppressReceiptModal?: boolean; cashBalanceOffset?: number }
   ) => AtmMiniTransaction;
+  updateAtmMiniTransaction: (tx: AtmMiniTransaction) => void;
 
   // PPOB
   ppobPackages: PPOBPackage[];
@@ -220,6 +236,7 @@ interface POSContextType {
   deletePPOBTransaction: (id: string) => void;
   revertAtmMiniTransaction: (id: string) => boolean;
   revertPPOBTransaction: (id: string) => boolean;
+  txActivityLogs: TransactionActivityLogEntry[];
 
   // Service HP
   services: ServiceTicket[];
@@ -417,40 +434,43 @@ interface POSContextType {
   disconnectSync: () => void;
   toggleAutoSync: (enabled: boolean) => void;
 
-  // Auto-Capture & Mode Kilat (Anti-Terlewat PPOB & ATM Mini)
-  autoCaptureSettings: AutoCaptureSettings;
-  updateAutoCaptureSettings: (patch: Partial<AutoCaptureSettings>) => void;
-  pendingAutoCaptures: PendingAutoCaptureItem[];
-  autoRecordedLogs: AutoRecordedLogItem[];
-  latestAutoCaptureToast: AutoRecordedLogItem | null;
-  dismissLatestAutoCaptureToast: () => void;
+  // Automatic Transaction Capture (SeaBank, QRIS Tarik Tunai, E-Wallet, PPOB)
   isAutoCaptureModalOpen: boolean;
   setIsAutoCaptureModalOpen: (open: boolean) => void;
-  clipboardStatus: 'idle' | 'ready' | 'denied' | 'unsupported';
-  checkClipboardNow: (preferredDomain?: 'atm_mini' | 'ppob') => Promise<{
-    status: 'recorded' | 'queued' | 'duplicate' | 'ignored' | 'empty' | 'denied';
-    message: string;
-  }>;
-  processIncomingCaptureText: (
-    rawText: string,
-    source: 'clipboard' | 'paste' | 'webhook',
-    options?: {
-      preferredDomain?: 'atm_mini' | 'ppob';
-      serverId?: string;
-      receivedAt?: string;
-      forceQueueOnly?: boolean;
-    }
-  ) => {
-    status: 'recorded' | 'queued' | 'duplicate' | 'ignored';
-    message: string;
-    recordedCount?: number;
-  };
-  commitPendingAutoCapture: (pendingId: string, openReceiptOnSingle?: boolean) => number;
-  dismissPendingAutoCapture: (pendingId: string) => void;
-  undoAutoRecordedLog: (logId: string) => boolean;
-  clearAutoRecordedLogs: () => void;
-  recordRushLogEntry: (entry: Omit<AutoRecordedLogItem, 'id' | 'recordedAt'>) => AutoRecordedLogItem;
-  testWebhookAutoCapture: (sampleType: 'atm_mini' | 'ppob') => Promise<{ success: boolean; message: string }>;
+  autoCaptureSettings: AutoCaptureSettings;
+  updateAutoCaptureSettings: (patch: Partial<AutoCaptureSettings>) => void;
+  autoCaptureRecords: AutoCaptureCapturedRecord[];
+  pendingAutoCaptureCount: number;
+  gmailAccounts: ConnectedGmailAccountInfo[];
+  gmailUserEmail: string | null;
+  isGmailConnected: boolean;
+  isGmailNeedsReconnect: boolean;
+  isCheckingAutoCapture: boolean;
+  lastAutoCaptureCheck: string | null;
+  autoCaptureError: string | null;
+  autoCaptureBannerMessage: string | null;
+  clearAutoCaptureBanner: () => void;
+  webhookChannelInfo: {
+    connected: boolean;
+    channelId: string | null;
+    deviceLabel?: string;
+    lastPushAt?: string | null;
+  } | null;
+  latestWebhookSecretOnce: string | null;
+  connectGmailAutoCapture: (hintEmail?: string) => Promise<boolean>;
+  disconnectGmailAccount: (email: string) => Promise<void>;
+  disconnectGmailAutoCapture: () => Promise<void>;
+  createHpWebhookChannel: (deviceLabel?: string) => Promise<{ success: boolean; message?: string }>;
+  unlockHpWebhookChannel: (channelId: string, secret: string) => Promise<{ success: boolean; message?: string }>;
+  disconnectHpWebhookChannel: () => Promise<void>;
+  syncAutoCaptureNow: () => Promise<{ capturedCount: number; recordedCount: number }>;
+  testAutoCaptureNotification: (input: RawNotificationInput) => AutoCaptureCapturedRecord | null;
+  confirmPendingAutoCapture: (
+    recordId: string,
+    overrides?: { amount?: number; feeOrProfit?: number }
+  ) => boolean;
+  ignoreAutoCaptureRecord: (recordId: string) => void;
+  clearAutoCaptureRecords: () => void;
 }
 
 const POSContext = createContext<POSContextType | undefined>(undefined);
@@ -551,6 +571,15 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [ppobTransactions, setPpobTransactions] = useState<PPOBTransaction[]>(() => {
     const saved = localStorage.getItem('jufat_ppob_txs');
     return saved ? JSON.parse(saved) : [];
+  });
+
+  const [txActivityLogs, setTxActivityLogs] = useState<TransactionActivityLogEntry[]>(() => {
+    try {
+      const saved = localStorage.getItem('jufat_tx_activity_logs');
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
   });
 
   const [services, setServices] = useState<ServiceTicket[]>(() => {
@@ -800,6 +829,14 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [ppobTransactions]);
 
   useEffect(() => {
+    try {
+      localStorage.setItem('jufat_tx_activity_logs', JSON.stringify(txActivityLogs.slice(0, 1000)));
+    } catch {
+      // ignore
+    }
+  }, [txActivityLogs]);
+
+  useEffect(() => {
     localStorage.setItem('jufat_services', JSON.stringify(services));
   }, [services]);
 
@@ -830,6 +867,119 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   useEffect(() => {
     localStorage.setItem('jufat_shift', JSON.stringify(shift));
   }, [shift]);
+
+  // =========================================================================
+  // AUTOMATIC TRANSACTION CAPTURE STATE (SeaBank, QRIS, E-Wallet, PPOB)
+  // =========================================================================
+  const [isAutoCaptureModalOpen, setIsAutoCaptureModalOpen] = useState(false);
+  const [autoCaptureSettings, setAutoCaptureSettings] = useState<AutoCaptureSettings>(() => {
+    try {
+      const saved = localStorage.getItem('jufat_auto_capture_settings');
+      return saved ? { ...DEFAULT_AUTO_CAPTURE_SETTINGS, ...JSON.parse(saved) } : DEFAULT_AUTO_CAPTURE_SETTINGS;
+    } catch {
+      return DEFAULT_AUTO_CAPTURE_SETTINGS;
+    }
+  });
+  const [autoCaptureRecords, setAutoCaptureRecords] = useState<AutoCaptureCapturedRecord[]>(() => {
+    try {
+      const saved = localStorage.getItem('jufat_auto_capture_records');
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [processedAutoFingerprints, setProcessedAutoFingerprints] = useState<string[]>(() => {
+    try {
+      const saved = localStorage.getItem('jufat_auto_capture_fingerprints');
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+  const processedFingerprintSetRef = useRef<Set<string>>(new Set(processedAutoFingerprints));
+
+  // Persisted list of Gmail addresses (never tokens) so multiple email inboxes can be reconnected easily
+  const [gmailAccountEmails, setGmailAccountEmails] = useState<string[]>(() => {
+    try {
+      const saved = localStorage.getItem('jufat_gmail_account_emails');
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [gmailSyncMetaByEmail, setGmailSyncMetaByEmail] = useState<
+    Record<string, { lastSyncedAt?: string | null; error?: string | null }>
+  >({});
+  const [, setLiveEmailTick] = useState(0);
+  const [isCheckingAutoCapture, setIsCheckingAutoCapture] = useState(false);
+  const [lastAutoCaptureCheck, setLastAutoCaptureCheck] = useState<string | null>(null);
+  const [autoCaptureError, setAutoCaptureError] = useState<string | null>(null);
+  const [autoCaptureBannerMessage, setAutoCaptureBannerMessage] = useState<string | null>(null);
+  const [webhookChannelInfo, setWebhookChannelInfo] = useState<{
+    connected: boolean;
+    channelId: string | null;
+    deviceLabel?: string;
+    lastPushAt?: string | null;
+  } | null>(null);
+  const [latestWebhookSecretOnce, setLatestWebhookSecretOnce] = useState<string | null>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('jufat_gmail_account_emails', JSON.stringify(gmailAccountEmails));
+    } catch {
+      // ignore
+    }
+  }, [gmailAccountEmails]);
+
+  const gmailAccounts: ConnectedGmailAccountInfo[] = gmailAccountEmails.map((email) => {
+    const meta = gmailSyncMetaByEmail[email] || {};
+    return {
+      email,
+      status: hasLiveGmailToken(email) ? 'connected' : 'needs_reconnect',
+      lastSyncedAt: meta.lastSyncedAt || null,
+      error: meta.error || null,
+    };
+  });
+
+  const liveGmailEmails = gmailAccounts
+    .filter((a) => a.status === 'connected')
+    .map((a) => a.email);
+  const isGmailConnected = liveGmailEmails.length > 0;
+  const isGmailNeedsReconnect =
+    !isGmailConnected && gmailAccounts.some((a) => a.status === 'needs_reconnect');
+  const gmailUserEmail =
+    liveGmailEmails[0] || gmailAccounts[0]?.email || null;
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('jufat_auto_capture_settings', JSON.stringify(autoCaptureSettings));
+    } catch {
+      // ignore
+    }
+  }, [autoCaptureSettings]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        'jufat_auto_capture_records',
+        JSON.stringify(autoCaptureRecords.slice(0, 250))
+      );
+    } catch {
+      // ignore
+    }
+  }, [autoCaptureRecords]);
+
+  useEffect(() => {
+    processedFingerprintSetRef.current = new Set(processedAutoFingerprints);
+    try {
+      localStorage.setItem(
+        'jufat_auto_capture_fingerprints',
+        JSON.stringify(processedAutoFingerprints.slice(-1000))
+      );
+    } catch {
+      // ignore
+    }
+  }, [processedAutoFingerprints]);
 
   // Current physical cash drawer balance derived from cash mutations
   const drawerCashBalance = mutations.reduce((acc, curr) => {
@@ -1360,10 +1510,11 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     // 1b. Auto-journal PPOB items to PPOB transactions log
     const ppobItems = cart.filter((c) => c.itemType === 'ppob');
     if (ppobItems.length > 0) {
+      const createdPpobLogs: TransactionActivityLogEntry[] = [];
       const newPpobTxs: PPOBTransaction[] = ppobItems.map((c, idx) => {
         const netSelling = finalTotal === 0 ? 0 : Math.round(c.subtotal * netRatio);
         const hppTotal = c.product.hpp * c.quantity;
-        return {
+        const baseTx: PPOBTransaction = {
           id: `ppob-cart-${Date.now()}-${idx}`,
           refNo: `PPOB-${invoiceNo.replace('INV-', '')}-${idx + 1}`,
           date: new Date().toLocaleString('id-ID'),
@@ -1380,8 +1531,18 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           discount: Math.max(0, c.subtotal - netSelling) || c.discount,
           masterCartInvoiceNo: invoiceNo,
         };
+        const createdLog = buildPpobCreatedLog(
+          baseTx,
+          shift.cashierName,
+          `Via Keranjang Besar ${invoiceNo}`
+        );
+        createdPpobLogs.push(createdLog);
+        return { ...baseTx, activityLogs: [createdLog] };
       });
       setPpobTransactions((prev) => [...newPpobTxs, ...prev]);
+      if (createdPpobLogs.length > 0) {
+        setTxActivityLogs((prev) => [...createdPpobLogs, ...prev].slice(0, 1000));
+      }
     }
 
     // 1c. Auto-journal Percetakan items to Print Orders log
@@ -1453,6 +1614,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     // 1e. Auto-journal ATM Mini items & deduct digital bank balance for outbound transfers
     const atmItems = cart.filter((c) => c.itemType === 'atm_mini' && c.metadata);
     if (atmItems.length > 0) {
+      const createdAtmLogs: TransactionActivityLogEntry[] = [];
       const newAtmTxs: AtmMiniTransaction[] = atmItems.map((c, idx) => {
         const m = c.metadata!;
         const nominalVal = m.nominal || 0;
@@ -1460,7 +1622,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const itemNet = finalTotal === 0 ? 0 : Math.round(c.subtotal * netRatio);
         const effCounter = finalTotal === 0 ? 0 : Math.max(0, itemNet - nominalVal - adminVal);
         const traceNo = `TRC-${Math.floor(100000 + Math.random() * 900000)}`;
-        return {
+        const baseAtmTx: AtmMiniTransaction = {
           id: `atm-cart-${Date.now()}-${idx}`,
           terminalId:
             m.cardType === 'M-Banking' || m.cardType === 'E-Wallet' || m.cardType === 'QRIS'
@@ -1486,8 +1648,18 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           note: `${m.note ? m.note + ' · ' : ''}Via Keranjang Besar ${invoiceNo}`.trim(),
           masterCartInvoiceNo: invoiceNo,
         };
+        const createdLog = buildAtmMiniCreatedLog(
+          baseAtmTx,
+          shift.cashierName,
+          `Via Keranjang Besar ${invoiceNo}`
+        );
+        createdAtmLogs.push(createdLog);
+        return { ...baseAtmTx, activityLogs: [createdLog] };
       });
       setAtmMiniTransactions((prev) => [...newAtmTxs, ...prev]);
+      if (createdAtmLogs.length > 0) {
+        setTxActivityLogs((prev) => [...createdAtmLogs, ...prev].slice(0, 1000));
+      }
 
       // Outbound transfer/topup reduces store's digital bank operational balance by nominal + bank admin
       const totalDigitalOut = atmItems.reduce(
@@ -1762,7 +1934,11 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       note,
     };
 
+    const createdAtmLog = buildAtmMiniCreatedLog(newTx, shift.cashierName);
+    newTx.activityLogs = [createdAtmLog];
+
     setAtmMiniTransactions((prev) => [newTx, ...prev]);
+    setTxActivityLogs((prev) => [createdAtmLog, ...prev].slice(0, 1000));
 
     // 1. If Kasbon (Hutang) or Partial Payment, record into Debt Ledger
     if (remainingDebt > 0) {
@@ -2020,10 +2196,20 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       profit,
       customerName: customerName || 'Pelanggan PPOB',
       paymentMethod,
+      remainingDebt: paymentMethod === 'hutang' ? sellingPrice : undefined,
+      paidAmount: paymentMethod === 'hutang' ? 0 : undefined,
+      dueDate:
+        paymentMethod === 'hutang'
+          ? dueDate || new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10)
+          : undefined,
       status: 'sukses',
     };
 
+    const createdPpobLog = buildPpobCreatedLog(newTx, shift.cashierName);
+    newTx.activityLogs = [createdPpobLog];
+
     setPpobTransactions((prev) => [newTx, ...prev]);
+    setTxActivityLogs((prev) => [createdPpobLog, ...prev].slice(0, 1000));
 
     // 1. If Kasbon (Hutang), immediately add to Debt Ledger
     if (paymentMethod === 'hutang') {
@@ -2100,18 +2286,98 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const updatePPOBTransaction = (updatedTx: PPOBTransaction) => {
-    setPpobTransactions((prev) =>
-      prev.map((t) => (t.id === updatedTx.id ? updatedTx : t))
-    );
+    const existing = ppobTransactions.find((t) => t.id === updatedTx.id);
+    if (!existing) return;
+
+    const normalizedNext: PPOBTransaction = {
+      ...updatedTx,
+      profit: updatedTx.sellingPrice - updatedTx.hpp,
+    };
+    const newLogs = diffPpobTransactionLogs(existing, normalizedNext, shift.cashierName);
+    const mergedTx: PPOBTransaction = {
+      ...normalizedNext,
+      activityLogs:
+        newLogs.length > 0
+          ? [...newLogs, ...(existing.activityLogs || [])]
+          : existing.activityLogs,
+    };
+
+    setPpobTransactions((prev) => prev.map((t) => (t.id === updatedTx.id ? mergedTx : t)));
+    if (newLogs.length > 0) {
+      setTxActivityLogs((prev) => [...newLogs, ...prev].slice(0, 1000));
+    }
+  };
+
+  const updateAtmMiniTransaction = (updatedTx: AtmMiniTransaction) => {
+    const existing = atmMiniTransactions.find((t) => t.id === updatedTx.id);
+    if (!existing) return;
+
+    const totalAdmin = updatedTx.adminEdcFee + updatedTx.counterFee;
+    const isPotong =
+      updatedTx.type === 'tarik_tunai_atm' && updatedTx.adminDeductionType === 'potong_tunai';
+    const isTunaiKonter =
+      updatedTx.type === 'tarik_tunai_atm' && updatedTx.adminDeductionType === 'tunai_konter';
+    const recalculatedTotalDebited =
+      isPotong || isTunaiKonter ? updatedTx.nominal : updatedTx.nominal + totalAdmin;
+    const recalculatedCash =
+      updatedTx.type === 'tarik_tunai_atm'
+        ? isPotong
+          ? Math.max(0, updatedTx.nominal - totalAdmin)
+          : updatedTx.nominal
+        : recalculatedTotalDebited;
+
+    const normalizedNext: AtmMiniTransaction = {
+      ...updatedTx,
+      totalDebited: recalculatedTotalDebited,
+      cashHandedOrReceived: recalculatedCash,
+    };
+
+    const newLogs = diffAtmMiniTransactionLogs(existing, normalizedNext, shift.cashierName);
+    const mergedTx: AtmMiniTransaction = {
+      ...normalizedNext,
+      activityLogs:
+        newLogs.length > 0
+          ? [...newLogs, ...(existing.activityLogs || [])]
+          : existing.activityLogs,
+    };
+
+    setAtmMiniTransactions((prev) => prev.map((t) => (t.id === updatedTx.id ? mergedTx : t)));
+    if (newLogs.length > 0) {
+      setTxActivityLogs((prev) => [...newLogs, ...prev].slice(0, 1000));
+    }
   };
 
   const deletePPOBTransaction = (id: string) => {
+    const target = ppobTransactions.find((t) => t.id === id);
+    if (target) {
+      const delLog = buildTransactionDeletedActivityLog({
+        txId: target.id,
+        refNo: target.refNo,
+        domain: 'ppob',
+        label: `${target.packageName} (${target.targetNumber})`,
+        amount: target.sellingPrice,
+        actor: shift.cashierName,
+        reason: 'Dihapus dari riwayat PPOB',
+      });
+      setTxActivityLogs((prev) => [delLog, ...prev].slice(0, 1000));
+    }
     setPpobTransactions((prev) => prev.filter((t) => t.id !== id));
   };
 
   const revertPPOBTransaction = (id: string): boolean => {
     const target = ppobTransactions.find((t) => t.id === id);
     if (!target) return false;
+
+    const delLog = buildTransactionDeletedActivityLog({
+      txId: target.id,
+      refNo: target.refNo,
+      domain: 'ppob',
+      label: `${target.packageName} (${target.targetNumber})`,
+      amount: target.sellingPrice,
+      actor: shift.cashierName,
+      reason: 'Dibatalkan & mutasi kas/kasbon dikembalikan',
+    });
+    setTxActivityLogs((prev) => [delLog, ...prev].slice(0, 1000));
 
     setPpobTransactions((prev) => prev.filter((t) => t.id !== id));
     setDebts((prev) => prev.filter((d) => d.invoiceOrRef !== target.refNo));
@@ -2137,6 +2403,17 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const revertAtmMiniTransaction = (id: string): boolean => {
     const target = atmMiniTransactions.find((t) => t.id === id);
     if (!target) return false;
+
+    const delLog = buildTransactionDeletedActivityLog({
+      txId: target.id,
+      refNo: `EDC-${target.traceNo}`,
+      domain: 'atm_mini',
+      label: `${target.bankName} (${target.customerName})`,
+      amount: target.nominal,
+      actor: shift.cashierName,
+      reason: 'Dibatalkan & mutasi kas/saldo digital dikembalikan',
+    });
+    setTxActivityLogs((prev) => [delLog, ...prev].slice(0, 1000));
 
     setAtmMiniTransactions((prev) => prev.filter((t) => t.id !== id));
     setDebts((prev) => prev.filter((d) => d.invoiceOrRef !== `EDC-${target.traceNo}`));
@@ -2775,6 +3052,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Pay Debt (Pelunasan Piutang)
   const payDebt = (debtId: string, payAmount: number, discountAmount = 0) => {
     const nowTime = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
+    const targetDebt = debts.find((d) => d.id === debtId);
 
     setDebts((prev) =>
       prev.map((d) => {
@@ -2814,6 +3092,76 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return d;
       })
     );
+
+    if (targetDebt) {
+      const newDiscount = (targetDebt.discount || 0) + discountAmount;
+      const newPaid = targetDebt.paidAmount + payAmount;
+      const effectiveTotal = Math.max(0, targetDebt.totalAmount - newDiscount);
+      const newRemain = Math.max(0, effectiveTotal - newPaid);
+      const prevRemain = targetDebt.remainingAmount;
+
+      const matchingPpob = ppobTransactions.find((tx) => tx.refNo === targetDebt.invoiceOrRef);
+      if (matchingPpob) {
+        const logEntry = buildDebtPaymentActivityLog({
+          txId: matchingPpob.id,
+          refNo: matchingPpob.refNo,
+          domain: 'ppob',
+          customerName: targetDebt.customerName,
+          payAmount,
+          discountAmount,
+          prevRemain,
+          newRemain,
+          actor: shift.cashierName,
+        });
+        setPpobTransactions((prev) =>
+          prev.map((tx) =>
+            tx.id === matchingPpob.id
+              ? {
+                  ...tx,
+                  paidAmount: newPaid,
+                  remainingDebt: newRemain,
+                  isPartialPayment: newRemain > 0 && newPaid > 0,
+                  paymentMethod: newRemain === 0 ? 'tunai' : 'hutang',
+                  activityLogs: [logEntry, ...(tx.activityLogs || [])],
+                }
+              : tx
+          )
+        );
+        setTxActivityLogs((prev) => [logEntry, ...prev].slice(0, 1000));
+      }
+
+      const matchingAtm = atmMiniTransactions.find(
+        (tx) => `EDC-${tx.traceNo}` === targetDebt.invoiceOrRef
+      );
+      if (matchingAtm) {
+        const logEntry = buildDebtPaymentActivityLog({
+          txId: matchingAtm.id,
+          refNo: `EDC-${matchingAtm.traceNo}`,
+          domain: 'atm_mini',
+          customerName: targetDebt.customerName,
+          payAmount,
+          discountAmount,
+          prevRemain,
+          newRemain,
+          actor: shift.cashierName,
+        });
+        setAtmMiniTransactions((prev) =>
+          prev.map((tx) =>
+            tx.id === matchingAtm.id
+              ? {
+                  ...tx,
+                  paidAmount: newPaid,
+                  remainingDebt: newRemain,
+                  isPartialPayment: newRemain > 0 && newPaid > 0,
+                  paymentMethod: newRemain === 0 ? 'tunai' : 'hutang',
+                  activityLogs: [logEntry, ...(tx.activityLogs || [])],
+                }
+              : tx
+          )
+        );
+        setTxActivityLogs((prev) => [logEntry, ...prev].slice(0, 1000));
+      }
+    }
   };
 
   const addDebt = (debt: Omit<DebtRecord, 'id' | 'remainingAmount' | 'status'>) => {
@@ -3495,6 +3843,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setAgencyTransactions([]);
     setAtmMiniTransactions([]);
     setPpobTransactions([]);
+    setTxActivityLogs([]);
     setServices([]);
     setDebts([]);
     setReturns([]);
@@ -3536,6 +3885,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       localStorage.setItem('jufat_agency_txs', JSON.stringify([]));
       localStorage.setItem('jufat_atm_mini_txs', JSON.stringify([]));
       localStorage.setItem('jufat_ppob_txs', JSON.stringify([]));
+      localStorage.setItem('jufat_tx_activity_logs', JSON.stringify([]));
       localStorage.setItem('jufat_services', JSON.stringify([]));
       localStorage.setItem('jufat_print_orders', JSON.stringify([]));
       localStorage.setItem('jufat_debts', JSON.stringify([]));
@@ -3561,6 +3911,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setAtmMiniTransactions(INITIAL_ATM_MINI_TXS);
     setPpobPackages(INITIAL_PPOB_PACKAGES);
     setPpobTransactions([]);
+    setTxActivityLogs([]);
     setServices(INITIAL_SERVICES);
     setPrintOrders(INITIAL_PRINT_ORDERS);
     setMutations(INITIAL_MUTATIONS);
@@ -3587,6 +3938,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       atmMiniTransactions,
       ppobPackages,
       ppobTransactions,
+      txActivityLogs,
       services,
       printOrders,
       printServices,
@@ -3617,6 +3969,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (data.atmMiniTransactions) setAtmMiniTransactions(data.atmMiniTransactions);
       if (data.ppobPackages) setPpobPackages(data.ppobPackages);
       if (data.ppobTransactions) setPpobTransactions(data.ppobTransactions);
+      if (data.txActivityLogs) setTxActivityLogs(data.txActivityLogs);
       if (data.services) setServices(data.services);
       if (data.printOrders) setPrintOrders(data.printOrders);
       if (data.printServices) setPrintServices(data.printServices);
@@ -3640,6 +3993,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setAtmMiniTransactions(INITIAL_ATM_MINI_TXS);
     setPpobPackages(INITIAL_PPOB_PACKAGES);
     setPpobTransactions([]);
+    setTxActivityLogs([]);
     setServices(INITIAL_SERVICES);
     setPrintOrders(INITIAL_PRINT_ORDERS);
     setPrintServices(PRINT_PRICE_LIST);
@@ -3663,6 +4017,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       atmMiniTransactions,
       ppobPackages,
       ppobTransactions,
+      txActivityLogs,
       services,
       printOrders,
       printServices,
@@ -3707,6 +4062,10 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (data.ppobTransactions) {
         setPpobTransactions(data.ppobTransactions);
         localStorage.setItem('jufat_ppob_txs', JSON.stringify(data.ppobTransactions));
+      }
+      if (data.txActivityLogs) {
+        setTxActivityLogs(data.txActivityLogs);
+        localStorage.setItem('jufat_tx_activity_logs', JSON.stringify(data.txActivityLogs));
       }
       if (data.services) {
         setServices(data.services);
@@ -3894,579 +4253,518 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [isAutoSyncEnabled, syncCode, products, transactions, mutations, debts, services]);
 
   // =========================================================================
-  // AUTO-CAPTURE & MODE KILAT ENGINE (Anti-Terlewat PPOB & ATM Mini)
+  // AUTOMATIC TRANSACTION CAPTURE ENGINE (Gmail + HP Notification Webhook)
   // =========================================================================
-  const [autoCaptureSettings, setAutoCaptureSettings] = useState<AutoCaptureSettings>(() => {
-    try {
-      const saved = localStorage.getItem('jufat_auto_capture_settings');
-      if (saved) {
-        return { ...DEFAULT_AUTO_CAPTURE_SETTINGS, ...JSON.parse(saved) };
-      }
-    } catch {
-      // ignore
-    }
-    return DEFAULT_AUTO_CAPTURE_SETTINGS;
-  });
-
-  const [pendingAutoCaptures, setPendingAutoCaptures] = useState<PendingAutoCaptureItem[]>(() => {
-    try {
-      const saved = localStorage.getItem('jufat_pending_auto_captures');
-      return saved ? JSON.parse(saved) : [];
-    } catch {
-      return [];
-    }
-  });
-
-  const [autoRecordedLogs, setAutoRecordedLogs] = useState<AutoRecordedLogItem[]>(() => {
-    try {
-      const saved = localStorage.getItem('jufat_auto_recorded_logs');
-      return saved ? JSON.parse(saved) : [];
-    } catch {
-      return [];
-    }
-  });
-
-  const [latestAutoCaptureToast, setLatestAutoCaptureToast] = useState<AutoRecordedLogItem | null>(null);
-  const [isAutoCaptureModalOpen, setIsAutoCaptureModalOpen] = useState(false);
-  const [clipboardStatus, setClipboardStatus] = useState<'idle' | 'ready' | 'denied' | 'unsupported'>('idle');
-
-  const processedFingerprintsRef = useRef<Set<string>>((() => {
-    try {
-      const saved = localStorage.getItem('jufat_processed_capture_hashes');
-      const arr = saved ? (JSON.parse(saved) as string[]) : [];
-      return new Set(arr);
-    } catch {
-      return new Set<string>();
-    }
-  })());
-
-  const persistFingerprints = useCallback((fp: string) => {
-    processedFingerprintsRef.current.add(fp);
-    const list = Array.from(processedFingerprintsRef.current).slice(-300);
-    processedFingerprintsRef.current = new Set(list);
-    try {
-      localStorage.setItem('jufat_processed_capture_hashes', JSON.stringify(list));
-    } catch {
-      // ignore
-    }
-  }, []);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem('jufat_auto_capture_settings', JSON.stringify(autoCaptureSettings));
-    } catch {
-      // ignore
-    }
-  }, [autoCaptureSettings]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem('jufat_pending_auto_captures', JSON.stringify(pendingAutoCaptures.slice(0, 50)));
-    } catch {
-      // ignore
-    }
-  }, [pendingAutoCaptures]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem('jufat_auto_recorded_logs', JSON.stringify(autoRecordedLogs.slice(0, 60)));
-    } catch {
-      // ignore
-    }
-  }, [autoRecordedLogs]);
-
   const updateAutoCaptureSettings = (patch: Partial<AutoCaptureSettings>) => {
     setAutoCaptureSettings((prev) => ({ ...prev, ...patch }));
   };
 
-  const dismissLatestAutoCaptureToast = () => setLatestAutoCaptureToast(null);
+  const clearAutoCaptureBanner = () => setAutoCaptureBannerMessage(null);
 
-  const recordRushLogEntry = (
-    entry: Omit<AutoRecordedLogItem, 'id' | 'recordedAt'>
-  ): AutoRecordedLogItem => {
-    const fullEntry: AutoRecordedLogItem = {
-      ...entry,
-      id: `alog-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,
-      recordedAt: new Date().toLocaleTimeString('id-ID', {
-        hour: '2-digit',
-        minute: '2-digit',
-        second: '2-digit',
-      }),
-    };
-    setAutoRecordedLogs((prev) => [fullEntry, ...prev].slice(0, 60));
-    setLatestAutoCaptureToast(fullEntry);
-    return fullEntry;
-  };
-
-  const commitParsedAtmItems = (
-    items: ParsedAtmMiniItem[],
-    source: 'clipboard' | 'paste' | 'webhook',
-    openReceiptOnSingle: boolean = false
-  ): AutoRecordedLogItem[] => {
-    let runningCashOffset = 0;
-    const logs: AutoRecordedLogItem[] = [];
-    const nowLabel = new Date().toLocaleTimeString('id-ID', {
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-    });
-
-    items.forEach((item, idx) => {
-      if (item.nominal <= 0) return;
-      const totalAdmin = item.adminEdcFee + item.counterFee;
-      const isPotong =
-        item.atmType === 'tarik_tunai_atm' && item.adminDeductionType === 'potong_tunai';
-      const isTunaiKonter =
-        item.atmType === 'tarik_tunai_atm' && item.adminDeductionType === 'tunai_konter';
-      const totalDebited = isPotong || isTunaiKonter ? item.nominal : item.nominal + totalAdmin;
-
-      const maskedId =
-        item.channel === 'ewallet'
-          ? `EW-${item.bankName.toUpperCase()} · ${item.targetAccountOrPhone || '-'}`
-          : item.channel === 'mbanking'
-          ? `APP ${item.bankName.split(' ')[0]} · ${item.referenceNo || 'Cardless'}`
-          : item.channel === 'qris'
-          ? item.referenceNo || `RRN-${Math.floor(100000 + Math.random() * 900000)}`
-          : `AUTO-${item.referenceNo || '8888'}`;
-
-      const destination = item.targetAccountOrPhone
-        ? `${item.targetAccountOrPhone} (${item.bankName})`
-        : item.bankName;
-
-      const shouldOpenReceipt = openReceiptOnSingle && items.length === 1 && idx === 0;
-
-      const recordedTx = recordAtmMiniTransaction(
-        item.atmType,
-        item.bankName,
-        item.cardType,
-        maskedId,
-        item.customerName || (item.sourceApp ? `Nasabah ${item.sourceApp}` : 'Nasabah'),
-        item.nominal,
-        item.adminEdcFee,
-        item.counterFee,
-        destination,
-        item.note,
-        item.paymentMethod,
-        item.targetAccountOrPhone,
-        undefined,
-        item.adminDeductionType,
-        undefined,
-        isTunaiKonter ? totalAdmin : totalDebited,
-        {
-          suppressReceiptModal: !shouldOpenReceipt,
-          cashBalanceOffset: runningCashOffset,
-        }
-      );
-
-      if (item.atmType === 'tarik_tunai_atm') {
-        const cashOut = isPotong ? Math.max(0, item.nominal - totalAdmin) : item.nominal;
-        if (isTunaiKonter && item.paymentMethod === 'tunai') {
-          runningCashOffset += totalAdmin - cashOut;
-        } else {
-          runningCashOffset -= cashOut;
-        }
-      } else if (item.paymentMethod === 'tunai') {
-        runningCashOffset += totalDebited;
-      }
-
-      const typeLabel =
-        item.atmType === 'tarik_tunai_atm'
-          ? 'Tarik Tunai'
-          : item.atmType === 'topup_ewallet_atm'
-          ? 'Top Up'
-          : item.atmType === 'qris_atm'
-          ? 'QRIS'
-          : 'Transfer';
-
-      logs.push({
-        id: `alog-${Date.now()}-${idx}-${Math.floor(100 + Math.random() * 900)}`,
-        txId: recordedTx.id,
-        domain: 'atm_mini',
-        source,
-        sourceApp: item.sourceApp,
-        summary: `${typeLabel} ${item.bankName} Rp ${item.nominal.toLocaleString('id-ID')}`,
-        customerName: recordedTx.customerName,
-        targetNumber: item.targetAccountOrPhone || undefined,
-        amount: item.nominal,
-        recordedAt: nowLabel,
-      });
-    });
-
-    if (logs.length > 0) {
-      setAutoRecordedLogs((prev) => [...logs, ...prev].slice(0, 60));
-      setLatestAutoCaptureToast(logs[0]);
-    }
-    return logs;
-  };
-
-  const commitParsedPpobItems = (
-    items: ParsedPPOBItem[],
-    source: 'clipboard' | 'paste' | 'webhook',
-    openReceiptOnSingle: boolean = false
-  ): AutoRecordedLogItem[] => {
-    let runningCashOffset = 0;
-    const logs: AutoRecordedLogItem[] = [];
-    const nowLabel = new Date().toLocaleTimeString('id-ID', {
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-    });
-
-    items.forEach((item, idx) => {
-      if (item.sellingPrice <= 0) return;
-      const shouldOpenReceipt = openReceiptOnSingle && items.length === 1 && idx === 0;
-      const recordedTx = recordPPOBTransaction(
-        item.category,
-        item.provider,
-        item.targetNumber || '-',
-        item.packageName,
-        item.hpp,
-        item.sellingPrice,
-        item.customerName || 'Pelanggan PPOB',
-        item.paymentMethod,
-        item.targetNumber || undefined,
-        undefined,
-        item.note,
-        undefined,
-        {
-          suppressReceiptModal: !shouldOpenReceipt,
-          cashBalanceOffset: runningCashOffset,
-        }
-      );
-
-      if (item.paymentMethod === 'tunai') {
-        runningCashOffset += item.sellingPrice;
-      }
-
-      logs.push({
-        id: `alog-${Date.now()}-${idx}-${Math.floor(100 + Math.random() * 900)}`,
-        txId: recordedTx.id,
-        domain: 'ppob',
-        source,
-        sourceApp: item.sourceApp,
-        summary: `${item.packageName} (${item.targetNumber || '-'})`,
-        customerName: recordedTx.customerName,
-        targetNumber: item.targetNumber || undefined,
-        amount: item.sellingPrice,
-        recordedAt: nowLabel,
-      });
-    });
-
-    if (logs.length > 0) {
-      setAutoRecordedLogs((prev) => [...logs, ...prev].slice(0, 60));
-      setLatestAutoCaptureToast(logs[0]);
-    }
-    return logs;
-  };
-
-  const ackServerPendingIds = (ids: string[], action: 'recorded' | 'dismissed') => {
-    if (ids.length === 0) return;
-    const storeKey = normalizeWebhookStoreKey(autoCaptureSettings.webhookStoreKey || syncCode);
-    fetch('/api/auto-capture/ack', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ code: storeKey, ids, action }),
-    }).catch(() => {});
-  };
-
-  const processIncomingCaptureText = (
-    rawText: string,
-    source: 'clipboard' | 'paste' | 'webhook',
-    options?: {
-      preferredDomain?: 'atm_mini' | 'ppob';
-      serverId?: string;
-      receivedAt?: string;
-      forceQueueOnly?: boolean;
-    }
-  ): {
-    status: 'recorded' | 'queued' | 'duplicate' | 'ignored';
-    message: string;
-    recordedCount?: number;
-  } => {
-    if (source !== 'webhook' && !looksLikeTransactionReceipt(rawText)) {
-      return {
-        status: 'ignored',
-        message: 'Teks bukan merupakan struk/notifikasi transaksi yang valid.',
-      };
-    }
-
-    const fp = computeReceiptFingerprint(rawText);
-    if (!fp) {
-      return { status: 'ignored', message: 'Teks kosong.' };
-    }
-
-    if (processedFingerprintsRef.current.has(fp)) {
-      if (options?.serverId) ackServerPendingIds([options.serverId], 'recorded');
-      return {
-        status: 'duplicate',
-        message: 'Struk ini sudah tercatat sebelumnya (anti-duplikat aktif).',
-      };
-    }
-
-    const activeDomainPref =
-      options?.preferredDomain ||
-      (activeTab === 'ppob' ? 'ppob' : activeTab === 'atm_mini' || activeTab === 'transfer' ? 'atm_mini' : undefined);
-
-    const parsedPending = parseIncomingCaptureToPending(rawText, source, {
-      preferredDomain: activeDomainPref,
-      serverId: options?.serverId,
-      receivedAt: options?.receivedAt,
-    });
-
-    if (!parsedPending) {
-      return { status: 'ignored', message: 'Struk tidak dapat dikenali.' };
-    }
-
-    persistFingerprints(fp);
-
-    const canAutoCommit =
-      !options?.forceQueueOnly && autoCaptureSettings.autoCommitMode === 'auto_save';
-
-    if (canAutoCommit && parsedPending.domain === 'atm_mini' && parsedPending.atmItems) {
-      const allHighConfidence =
-        parsedPending.atmItems.length > 0 &&
-        parsedPending.atmItems.every((it) => it.confidence === 'tinggi' && it.nominal > 0);
-      if (allHighConfidence) {
-        const logs = commitParsedAtmItems(parsedPending.atmItems, source, false);
-        if (options?.serverId) ackServerPendingIds([options.serverId], 'recorded');
-        return {
-          status: 'recorded',
-          recordedCount: logs.length,
-          message: `${logs.length} transaksi ATM Mini (${parsedPending.sourceApp}) tercatat otomatis ke Kas & Riwayat!`,
-        };
-      }
-    }
-
-    if (canAutoCommit && parsedPending.domain === 'ppob' && parsedPending.ppobItems) {
-      const allHighConfidence =
-        parsedPending.ppobItems.length > 0 &&
-        parsedPending.ppobItems.every(
-          (it) => it.confidence === 'tinggi' && it.sellingPrice > 0 && it.targetNumber.trim().length > 0
+  const commitDetectedRecordToStore = useCallback(
+    (
+      rec: AutoCaptureCapturedRecord,
+      cashOffset: number
+    ): {
+      finalRecord: AutoCaptureCapturedRecord;
+      drawerDelta: number;
+    } => {
+      if (rec.domain === 'atm_mini' && rec.atmPayload) {
+        const p = rec.atmPayload;
+        const createdTx = recordAtmMiniTransaction(
+          p.atmType,
+          p.bankName,
+          p.cardType,
+          p.cardNumberMasked,
+          p.customerName,
+          p.nominal,
+          p.adminEdcFee,
+          p.counterFee,
+          p.targetAccountOrPhone || undefined,
+          p.note,
+          p.paymentMethod,
+          undefined,
+          undefined,
+          p.adminDeductionType,
+          undefined,
+          undefined,
+          { suppressReceiptModal: true, cashBalanceOffset: cashOffset }
         );
-      if (allHighConfidence) {
-        const logs = commitParsedPpobItems(parsedPending.ppobItems, source, false);
-        if (options?.serverId) ackServerPendingIds([options.serverId], 'recorded');
+        const isPotong = p.atmType === 'tarik_tunai_atm' && p.adminDeductionType === 'potong_tunai';
+        const isTunaiKonter =
+          p.atmType === 'tarik_tunai_atm' && p.adminDeductionType === 'tunai_konter';
+        const totalAdmin = p.adminEdcFee + p.counterFee;
+        const drawerDelta =
+          p.atmType === 'tarik_tunai_atm'
+            ? isTunaiKonter
+              ? totalAdmin - p.nominal
+              : -(isPotong ? Math.max(0, p.nominal - totalAdmin) : p.nominal)
+            : p.paymentMethod === 'tunai'
+            ? p.nominal + totalAdmin
+            : 0;
+
         return {
-          status: 'recorded',
-          recordedCount: logs.length,
-          message: `${logs.length} transaksi PPOB (${parsedPending.sourceApp}) tercatat otomatis ke Kas & Riwayat!`,
+          finalRecord: {
+            ...rec,
+            status: 'recorded',
+            recordedTxId: createdTx.id,
+            recordedRefNo: createdTx.traceNo,
+          },
+          drawerDelta,
         };
       }
+
+      if (rec.domain === 'ppob' && rec.ppobPayload) {
+        const p = rec.ppobPayload;
+        const createdTx = recordPPOBTransaction(
+          p.category,
+          p.provider,
+          p.targetNumber,
+          p.packageName,
+          p.hpp,
+          p.sellingPrice,
+          p.customerName,
+          p.paymentMethod,
+          undefined,
+          undefined,
+          p.note,
+          undefined,
+          { suppressReceiptModal: true, cashBalanceOffset: cashOffset }
+        );
+        return {
+          finalRecord: {
+            ...rec,
+            status: 'recorded',
+            recordedTxId: createdTx.id,
+            recordedRefNo: createdTx.refNo,
+          },
+          drawerDelta: p.paymentMethod === 'tunai' ? p.sellingPrice : 0,
+        };
+      }
+
+      return { finalRecord: rec, drawerDelta: 0 };
+    },
+    [recordAtmMiniTransaction, recordPPOBTransaction]
+  );
+
+  const ingestRawNotifications = useCallback(
+    (rawInputs: RawNotificationInput[]): { capturedCount: number; recordedCount: number } => {
+      if (rawInputs.length === 0) return { capturedCount: 0, recordedCount: 0 };
+
+      const newlyCaptured: AutoCaptureCapturedRecord[] = [];
+      const newFingerprints: string[] = [];
+      let runningCashOffset = 0;
+      let recordedCount = 0;
+
+      for (const raw of rawInputs) {
+        const detected = detectAutoTransactionFromNotification(raw, autoCaptureSettings);
+        if (!detected) continue;
+
+        if (processedFingerprintSetRef.current.has(detected.fingerprint)) {
+          continue;
+        }
+        processedFingerprintSetRef.current.add(detected.fingerprint);
+        newFingerprints.push(detected.fingerprint);
+
+        const shouldAutoRecord =
+          autoCaptureSettings.autoRecordDirect &&
+          detected.amount > 0 &&
+          (detected.domain === 'atm_mini' ||
+            (detected.domain === 'ppob' && Boolean(detected.ppobPayload?.targetNumber)));
+
+        if (shouldAutoRecord) {
+          const { finalRecord, drawerDelta } = commitDetectedRecordToStore(
+            detected,
+            runningCashOffset
+          );
+          runningCashOffset += drawerDelta;
+          recordedCount += 1;
+          newlyCaptured.push(finalRecord);
+        } else {
+          newlyCaptured.push(detected);
+        }
+      }
+
+      if (newFingerprints.length > 0) {
+        setProcessedAutoFingerprints((prev) => [...prev, ...newFingerprints].slice(-1000));
+      }
+      if (newlyCaptured.length > 0) {
+        setAutoCaptureRecords((prev) => [...newlyCaptured, ...prev].slice(0, 250));
+        if (recordedCount > 0) {
+          const firstTitle = newlyCaptured[0].title;
+          setAutoCaptureBannerMessage(
+            recordedCount === 1
+              ? `Otomatis Tercatat: ${firstTitle} (Rp ${newlyCaptured[0].amount.toLocaleString('id-ID')})`
+              : `${recordedCount} transaksi baru (SeaBank / QRIS / E-Wallet / PPOB) otomatis tercatat ke Kas & Riwayat.`
+          );
+        }
+      }
+
+      return { capturedCount: newlyCaptured.length, recordedCount };
+    },
+    [autoCaptureSettings, commitDetectedRecordToStore]
+  );
+
+  const syncAutoCaptureNow = useCallback(async (): Promise<{
+    capturedCount: number;
+    recordedCount: number;
+  }> => {
+    const hasAnyGmail = hasLiveGmailToken();
+    const hasWebhook = Boolean(webhookChannelInfo?.connected);
+
+    if (!hasAnyGmail && !hasWebhook) {
+      return { capturedCount: 0, recordedCount: 0 };
     }
 
-    setPendingAutoCaptures((prev) => {
-      if (prev.some((p) => p.fingerprint === fp)) return prev;
-      return [parsedPending, ...prev].slice(0, 30);
+    setIsCheckingAutoCapture(true);
+    setAutoCaptureError(null);
+    const collectedInputs: RawNotificationInput[] = [];
+    const webhookEventIdsToAck: string[] = [];
+
+    try {
+      if (hasAnyGmail) {
+        const gmailRes = await fetchRecentTransactionEmailsForAllAccounts(
+          15,
+          autoCaptureSettings.extraKeywords
+        );
+        if (gmailRes.messages.length > 0) {
+          collectedInputs.push(...gmailRes.messages);
+        }
+        const nowLabel = new Date().toLocaleTimeString('id-ID', {
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+        });
+        setGmailSyncMetaByEmail((prev) => {
+          const next = { ...prev };
+          for (const email of Object.keys(gmailRes.scannedByEmail)) {
+            next[email] = { lastSyncedAt: nowLabel, error: null };
+          }
+          for (const email of gmailRes.expiredEmails) {
+            next[email] = {
+              ...next[email],
+              error: 'Sesi Gmail perlu disambung ulang 1-tap.',
+            };
+          }
+          for (const [email, errMsg] of Object.entries(gmailRes.errorsByEmail)) {
+            next[email] = { ...next[email], error: errMsg };
+          }
+          return next;
+        });
+        if (gmailRes.expiredEmails.length > 0) {
+          setLiveEmailTick((t) => t + 1);
+        }
+      }
+
+      if (hasWebhook) {
+        try {
+          const pullRes = await fetch('/api/auto-capture/pull', { credentials: 'include' });
+          if (pullRes.ok) {
+            const pullJson = await pullRes.json();
+            if (Array.isArray(pullJson?.events) && pullJson.events.length > 0) {
+              for (const ev of pullJson.events) {
+                collectedInputs.push({
+                  sourceChannel: 'webhook_hp',
+                  sourceMessageId: ev.id,
+                  senderOrApp: ev.appName,
+                  subjectOrTitle: ev.title,
+                  bodyText: ev.text,
+                  receivedAtIso: ev.receivedAtIso,
+                });
+                webhookEventIdsToAck.push(ev.id);
+              }
+            }
+          } else if (pullRes.status === 401) {
+            setWebhookChannelInfo({ connected: false, channelId: null });
+          }
+        } catch {
+          // Ignore transient network hiccup on poll
+        }
+      }
+
+      const summary = ingestRawNotifications(collectedInputs);
+
+      if (webhookEventIdsToAck.length > 0) {
+        fetch('/api/auto-capture/ack', {
+          method: 'POST',
+          credentials: 'include',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'XMLHttpRequest',
+          },
+          body: JSON.stringify({ eventIds: webhookEventIdsToAck }),
+        }).catch(() => {});
+      }
+
+      setLastAutoCaptureCheck(
+        new Date().toLocaleTimeString('id-ID', {
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+        })
+      );
+      return summary;
+    } catch (err: any) {
+      setAutoCaptureError(err?.message || 'Gagal memeriksa transaksi otomatis.');
+      return { capturedCount: 0, recordedCount: 0 };
+    } finally {
+      setIsCheckingAutoCapture(false);
+    }
+  }, [webhookChannelInfo, autoCaptureSettings.extraKeywords, ingestRawNotifications]);
+
+  const syncAutoCaptureRef = useRef(syncAutoCaptureNow);
+  useEffect(() => {
+    syncAutoCaptureRef.current = syncAutoCaptureNow;
+  }, [syncAutoCaptureNow]);
+
+  // Subscribe to Firebase Google Auth state + initial HP Webhook session check
+  useEffect(() => {
+    const unsub = subscribeGmailAuthState((user) => {
+      if (user?.email) {
+        const lower = user.email.trim().toLowerCase();
+        setGmailAccountEmails((prev) => (prev.includes(lower) ? prev : [...prev, lower]));
+      }
+      setLiveEmailTick((t) => t + 1);
     });
 
-    return {
-      status: 'queued',
-      message: `Struk dari ${parsedPending.sourceApp} masuk ke Antrean Otomatis untuk 1-tap konfirmasi.`,
-    };
-  };
+    fetch('/api/auto-capture/session', { credentials: 'include' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((info) => {
+        if (info && info.connected) {
+          setWebhookChannelInfo({
+            connected: true,
+            channelId: info.channelId,
+            deviceLabel: info.deviceLabel,
+            lastPushAt: info.lastPushAt,
+          });
+        } else {
+          setWebhookChannelInfo({ connected: false, channelId: null });
+        }
+      })
+      .catch(() => {
+        setWebhookChannelInfo({ connected: false, channelId: null });
+      });
 
-  const commitPendingAutoCapture = (
-    pendingId: string,
-    openReceiptOnSingle: boolean = false
-  ): number => {
-    const target = pendingAutoCaptures.find((p) => p.id === pendingId);
-    if (!target) return 0;
+    return () => unsub();
+  }, []);
 
-    let count = 0;
-    if (target.domain === 'atm_mini' && target.atmItems) {
-      count = commitParsedAtmItems(target.atmItems, target.source, openReceiptOnSingle).length;
-    } else if (target.domain === 'ppob' && target.ppobItems) {
-      count = commitParsedPpobItems(target.ppobItems, target.source, openReceiptOnSingle).length;
-    }
+  // Automatic background polling + instant check when returning from SeaBank / DANA / OrderKuota
+  useEffect(() => {
+    const isAnyLive = isGmailConnected || Boolean(webhookChannelInfo?.connected);
+    if (!isAnyLive) return;
 
-    if (target.serverId) {
-      ackServerPendingIds([target.serverId], 'recorded');
-    }
-    setPendingAutoCaptures((prev) => prev.filter((p) => p.id !== pendingId));
-    return count;
-  };
+    syncAutoCaptureRef.current().catch(() => {});
 
-  const dismissPendingAutoCapture = (pendingId: string) => {
-    const target = pendingAutoCaptures.find((p) => p.id === pendingId);
-    if (target?.serverId) {
-      ackServerPendingIds([target.serverId], 'dismissed');
-    }
-    setPendingAutoCaptures((prev) => prev.filter((p) => p.id !== pendingId));
-  };
+    const intervalMs = Math.max(15, autoCaptureSettings.pollIntervalSeconds || 30) * 1000;
+    const timer = setInterval(() => {
+      syncAutoCaptureRef.current().catch(() => {});
+    }, intervalMs);
 
-  const undoAutoRecordedLog = (logId: string): boolean => {
-    const log = autoRecordedLogs.find((l) => l.id === logId);
-    if (!log || log.reverted) return false;
-
-    const ok =
-      log.domain === 'atm_mini'
-        ? revertAtmMiniTransaction(log.txId)
-        : revertPPOBTransaction(log.txId);
-
-    if (ok) {
-      setAutoRecordedLogs((prev) =>
-        prev.map((l) => (l.id === logId ? { ...l, reverted: true } : l))
-      );
-      setLatestAutoCaptureToast((prev) => (prev?.id === logId ? null : prev));
-    }
-    return ok;
-  };
-
-  const clearAutoRecordedLogs = () => {
-    setAutoRecordedLogs([]);
-    setLatestAutoCaptureToast(null);
-  };
-
-  const checkClipboardNow = async (preferredDomain?: 'atm_mini' | 'ppob') => {
-    if (typeof navigator === 'undefined' || !navigator.clipboard?.readText) {
-      setClipboardStatus('unsupported');
-      return {
-        status: 'denied' as const,
-        message: 'Browser tidak mendukung baca clipboard otomatis. Gunakan Ctrl+V langsung di layar POS.',
-      };
-    }
-
-    try {
-      const clipText = await navigator.clipboard.readText();
-      setClipboardStatus('ready');
-      if (!clipText || !clipText.trim()) {
-        return { status: 'empty' as const, message: 'Clipboard kosong.' };
+    const handleResume = () => {
+      if (document.visibilityState === 'visible') {
+        syncAutoCaptureRef.current().catch(() => {});
       }
-      return processIncomingCaptureText(clipText, 'clipboard', { preferredDomain });
-    } catch {
-      setClipboardStatus('denied');
-      return {
-        status: 'denied' as const,
-        message: 'Izin baca clipboard belum diizinkan browser. Cukup tekan Ctrl+V di mana saja pada menu PPOB/ATM.',
-      };
+    };
+    window.addEventListener('focus', handleResume);
+    document.addEventListener('visibilitychange', handleResume);
+
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('focus', handleResume);
+      document.removeEventListener('visibilitychange', handleResume);
+    };
+  }, [isGmailConnected, webhookChannelInfo?.connected, autoCaptureSettings.pollIntervalSeconds]);
+
+  const connectGmailAutoCapture = async (hintEmail?: string): Promise<boolean> => {
+    setAutoCaptureError(null);
+    try {
+      const { email } = await signInForGmailAutoCapture(hintEmail);
+      setGmailAccountEmails((prev) => (prev.includes(email) ? prev : [...prev, email]));
+      setGmailSyncMetaByEmail((prev) => ({
+        ...prev,
+        [email]: { ...prev[email], error: null },
+      }));
+      setLiveEmailTick((t) => t + 1);
+      await syncAutoCaptureRef.current();
+      return true;
+    } catch (err: any) {
+      setAutoCaptureError(err?.message || 'Gagal masuk dengan akun Google.');
+      return false;
     }
   };
 
-  const testWebhookAutoCapture = async (sampleType: 'atm_mini' | 'ppob') => {
-    const storeKey = normalizeWebhookStoreKey(autoCaptureSettings.webhookStoreKey || syncCode);
-    const samplePayload =
-      sampleType === 'atm_mini'
-        ? {
-            code: storeKey,
-            app: 'BRImo',
-            title: 'Transfer Berhasil',
-            text: `Transfer ke BCA 8812093812 a.n. Rizky Pratama\nNominal: Rp 350.000\nBiaya Admin: Rp 2.500\nNo. Ref: BR${Date.now().toString().slice(-6)}`,
-            domain: 'atm_mini',
-          }
-        : {
-            code: storeKey,
-            app: 'OrderKuota',
-            title: 'TRX SUKSES',
-            text: `TRX SUKSES OrderKuota\nToken Listrik PLN 50.000\nID Pel: 54210987654 a.n. Bu Sari\nModal: Rp 50.250\nSN: 4819-2019-${Date.now().toString().slice(-4)}`,
-            domain: 'ppob',
-          };
+  const disconnectGmailAccount = async (email: string): Promise<void> => {
+    const lower = email.trim().toLowerCase();
+    await signOutGmailAccount(lower);
+    setGmailAccountEmails((prev) => prev.filter((e) => e !== lower));
+    setGmailSyncMetaByEmail((prev) => {
+      const next = { ...prev };
+      delete next[lower];
+      return next;
+    });
+    setLiveEmailTick((t) => t + 1);
+  };
 
+  const disconnectGmailAutoCapture = async (): Promise<void> => {
+    await signOutGmailAutoCapture();
+    setGmailAccountEmails([]);
+    setGmailSyncMetaByEmail({});
+    setLiveEmailTick((t) => t + 1);
+  };
+
+  const createHpWebhookChannel = async (
+    deviceLabel = 'HP Owner'
+  ): Promise<{ success: boolean; message?: string }> => {
     try {
-      const res = await fetch('/api/auto-capture/webhook', {
+      const res = await fetch('/api/auto-capture/channels', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(samplePayload),
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+        body: JSON.stringify({ deviceLabel }),
       });
       const json = await res.json();
       if (!res.ok || !json.success) {
-        return { success: false, message: json.message || 'Gagal mengirim simulasi webhook.' };
+        return { success: false, message: json?.message || 'Gagal membuat kanal notifikasi HP.' };
       }
-
-      const result = processIncomingCaptureText(
-        `${samplePayload.app}\n${samplePayload.title}\n${samplePayload.text}`,
-        'webhook',
-        { preferredDomain: sampleType, serverId: json.id }
-      );
-      return { success: true, message: result.message };
-    } catch {
-      return { success: false, message: 'Tidak dapat menghubungi endpoint webhook server.' };
+      setWebhookChannelInfo({
+        connected: true,
+        channelId: json.channelId,
+        deviceLabel: json.deviceLabel,
+        lastPushAt: null,
+      });
+      setLatestWebhookSecretOnce(json.webhookSecret);
+      return { success: true };
+    } catch (err: any) {
+      return { success: false, message: err?.message || 'Gagal terhubung ke server.' };
     }
   };
 
-  const processCaptureRef = useRef(processIncomingCaptureText);
-  processCaptureRef.current = processIncomingCaptureText;
-
-  // Global Paste (Ctrl+V anywhere outside inputs) & Window Focus Clipboard Monitor
-  useEffect(() => {
-    if (!autoCaptureSettings.autoClipboardEnabled) return;
-
-    const handleGlobalPaste = (e: ClipboardEvent) => {
-      const activeEl = document.activeElement as HTMLElement | null;
-      const tag = activeEl?.tagName?.toLowerCase();
-      const isEditingField =
-        tag === 'input' ||
-        tag === 'textarea' ||
-        tag === 'select' ||
-        Boolean(activeEl?.isContentEditable);
-      if (isEditingField) return;
-
-      const pasted = e.clipboardData?.getData('text') || '';
-      if (!pasted.trim()) return;
-      if (looksLikeTransactionReceipt(pasted)) {
-        e.preventDefault();
-        processCaptureRef.current(pasted, 'paste');
+  const unlockHpWebhookChannel = async (
+    channelId: string,
+    secret: string
+  ): Promise<{ success: boolean; message?: string }> => {
+    try {
+      const res = await fetch('/api/auto-capture/channels/unlock', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+        body: JSON.stringify({ channelId, secret }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        return { success: false, message: json?.message || 'Gagal membuka kanal.' };
       }
-    };
+      setWebhookChannelInfo({
+        connected: true,
+        channelId: json.channelId,
+        deviceLabel: json.deviceLabel,
+        lastPushAt: json.lastPushAt,
+      });
+      setLatestWebhookSecretOnce(null);
+      await syncAutoCaptureRef.current();
+      return { success: true };
+    } catch (err: any) {
+      return { success: false, message: err?.message || 'Gagal menghubungi server.' };
+    }
+  };
 
-    const handleWindowFocus = async () => {
-      if (document.visibilityState && document.visibilityState !== 'visible') return;
-      if (!navigator.clipboard?.readText) return;
-      try {
-        const text = await navigator.clipboard.readText();
-        setClipboardStatus('ready');
-        if (text && looksLikeTransactionReceipt(text)) {
-          processCaptureRef.current(text, 'clipboard');
-        }
-      } catch {
-        // Silent fallback: browsers may block unprompted background clipboard read
+  const disconnectHpWebhookChannel = async (): Promise<void> => {
+    try {
+      await fetch('/api/auto-capture/disconnect', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+      });
+    } catch {
+      // ignore
+    }
+    setWebhookChannelInfo({ connected: false, channelId: null });
+    setLatestWebhookSecretOnce(null);
+  };
+
+  const testAutoCaptureNotification = (
+    input: RawNotificationInput
+  ): AutoCaptureCapturedRecord | null => {
+    const uniqueInput: RawNotificationInput = {
+      ...input,
+      sourceMessageId: `manual-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,
+    };
+    const detected = detectAutoTransactionFromNotification(uniqueInput, autoCaptureSettings);
+    if (!detected) return null;
+
+    if (autoCaptureSettings.autoRecordDirect && detected.amount > 0) {
+      const { finalRecord } = commitDetectedRecordToStore(detected, 0);
+      setAutoCaptureRecords((prev) => [finalRecord, ...prev].slice(0, 250));
+      setAutoCaptureBannerMessage(
+        `Otomatis Tercatat: ${finalRecord.title} (Rp ${finalRecord.amount.toLocaleString('id-ID')})`
+      );
+      return finalRecord;
+    }
+
+    setAutoCaptureRecords((prev) => [detected, ...prev].slice(0, 250));
+    return detected;
+  };
+
+  const confirmPendingAutoCapture = (
+    recordId: string,
+    overrides?: { amount?: number; feeOrProfit?: number }
+  ): boolean => {
+    const target = autoCaptureRecords.find((r) => r.id === recordId);
+    if (!target || target.status === 'recorded') return false;
+
+    let patched = target;
+    if (overrides) {
+      if (target.domain === 'atm_mini' && target.atmPayload) {
+        const nextNom = overrides.amount ?? target.atmPayload.nominal;
+        const nextFee = overrides.feeOrProfit ?? target.atmPayload.counterFee;
+        patched = {
+          ...target,
+          amount: nextNom,
+          feeOrProfit: nextFee,
+          atmPayload: { ...target.atmPayload, nominal: nextNom, counterFee: nextFee },
+        };
+      } else if (target.domain === 'ppob' && target.ppobPayload) {
+        const nextSelling = overrides.amount ?? target.ppobPayload.sellingPrice;
+        const nextHpp =
+          overrides.feeOrProfit !== undefined
+            ? Math.max(0, nextSelling - overrides.feeOrProfit)
+            : target.ppobPayload.hpp;
+        patched = {
+          ...target,
+          amount: nextSelling,
+          feeOrProfit: nextSelling - nextHpp,
+          ppobPayload: { ...target.ppobPayload, hpp: nextHpp, sellingPrice: nextSelling },
+        };
       }
-    };
+    }
 
-    window.addEventListener('paste', handleGlobalPaste);
-    window.addEventListener('focus', handleWindowFocus);
-    return () => {
-      window.removeEventListener('paste', handleGlobalPaste);
-      window.removeEventListener('focus', handleWindowFocus);
-    };
-  }, [autoCaptureSettings.autoClipboardEnabled]);
+    const { finalRecord } = commitDetectedRecordToStore(patched, 0);
+    setAutoCaptureRecords((prev) => prev.map((r) => (r.id === recordId ? finalRecord : r)));
+    return true;
+  };
 
-  // Real Webhook Poller (/api/auto-capture/pending)
-  useEffect(() => {
-    if (!autoCaptureSettings.webhookEnabled) return;
-    const storeKey = normalizeWebhookStoreKey(autoCaptureSettings.webhookStoreKey || syncCode);
-    let cancelled = false;
+  const ignoreAutoCaptureRecord = (recordId: string) => {
+    setAutoCaptureRecords((prev) =>
+      prev.map((r) => (r.id === recordId ? { ...r, status: 'ignored' } : r))
+    );
+  };
 
-    const pollPending = async () => {
-      try {
-        const res = await fetch(`/api/auto-capture/pending?code=${encodeURIComponent(storeKey)}`);
-        if (!res.ok || cancelled) return;
-        const json = await res.json();
-        if (!json.success || !Array.isArray(json.items) || json.items.length === 0) return;
+  const clearAutoCaptureRecords = () => {
+    setAutoCaptureRecords([]);
+  };
 
-        for (const srvItem of json.items) {
-          if (cancelled) break;
-          processCaptureRef.current(srvItem.rawText, 'webhook', {
-            preferredDomain: srvItem.domainHint,
-            serverId: srvItem.id,
-            receivedAt: srvItem.receivedAt,
-          });
-        }
-      } catch {
-        // Offline / server unavailable - skip silently
-      }
-    };
-
-    pollPending();
-    const timer = setInterval(pollPending, 5000);
-    return () => {
-      cancelled = true;
-      clearInterval(timer);
-    };
-  }, [
-    autoCaptureSettings.webhookEnabled,
-    autoCaptureSettings.webhookStoreKey,
-    syncCode,
-  ]);
+  const pendingAutoCaptureCount = autoCaptureRecords.filter(
+    (r) => r.status === 'pending_review'
+  ).length;
 
   return (
     <POSContext.Provider
@@ -4516,6 +4814,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         recordAgencyTransaction,
         atmMiniTransactions,
         recordAtmMiniTransaction,
+        updateAtmMiniTransaction,
         ppobPackages,
         addPPOBPackage,
         updatePPOBPackage,
@@ -4524,6 +4823,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         recordPPOBTransaction,
         updatePPOBTransaction,
         deletePPOBTransaction,
+        txActivityLogs,
         services,
         addServiceTicket,
         updateServiceStatus,
@@ -4597,23 +4897,34 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         toggleAutoSync,
         revertAtmMiniTransaction,
         revertPPOBTransaction,
-        autoCaptureSettings,
-        updateAutoCaptureSettings,
-        pendingAutoCaptures,
-        autoRecordedLogs,
-        latestAutoCaptureToast,
-        dismissLatestAutoCaptureToast,
         isAutoCaptureModalOpen,
         setIsAutoCaptureModalOpen,
-        clipboardStatus,
-        checkClipboardNow,
-        processIncomingCaptureText,
-        commitPendingAutoCapture,
-        dismissPendingAutoCapture,
-        undoAutoRecordedLog,
-        clearAutoRecordedLogs,
-        recordRushLogEntry,
-        testWebhookAutoCapture,
+        autoCaptureSettings,
+        updateAutoCaptureSettings,
+        autoCaptureRecords,
+        pendingAutoCaptureCount,
+        gmailAccounts,
+        gmailUserEmail,
+        isGmailConnected,
+        isGmailNeedsReconnect,
+        isCheckingAutoCapture,
+        lastAutoCaptureCheck,
+        autoCaptureError,
+        autoCaptureBannerMessage,
+        clearAutoCaptureBanner,
+        webhookChannelInfo,
+        latestWebhookSecretOnce,
+        connectGmailAutoCapture,
+        disconnectGmailAccount,
+        disconnectGmailAutoCapture,
+        createHpWebhookChannel,
+        unlockHpWebhookChannel,
+        disconnectHpWebhookChannel,
+        syncAutoCaptureNow,
+        testAutoCaptureNotification,
+        confirmPendingAutoCapture,
+        ignoreAutoCaptureRecord,
+        clearAutoCaptureRecords,
       }}
     >
       {children}

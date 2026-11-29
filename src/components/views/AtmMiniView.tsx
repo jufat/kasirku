@@ -13,7 +13,6 @@ import {
   Search,
   ShieldCheck,
   Building,
-  RotateCcw,
   QrCode,
   ScanLine,
   SmartphoneNfc,
@@ -31,15 +30,19 @@ import {
   Percent,
   ShoppingCart,
   ClipboardPaste,
-  Trash2,
+  Edit2,
+  Clock,
   Zap,
 } from 'lucide-react';
 import { usePOS } from '../../context/POSContext';
 import { AtmMiniType, AtmMiniTransaction } from '../../types/pos';
 import { CustomerNameLookupInput } from '../CustomerNameLookupInput';
 import { QuickReceiptImportModal } from '../QuickReceiptImportModal';
-import { AutoCaptureBanner } from '../AutoCaptureBanner';
 import { ParsedAtmMiniItem } from '../../utils/receiptTextParser';
+import {
+  TransactionTimelineList,
+  BackgroundActivityFeedPanel,
+} from '../TransactionActivityLogFeed';
 import {
   buildCustomerDirectory,
   searchCustomerDirectory,
@@ -134,6 +137,7 @@ export const AtmMiniView: React.FC = () => {
     debts,
     printOrders,
     recordAtmMiniTransaction,
+    updateAtmMiniTransaction,
     openReceipt,
     setActiveTab,
     setIsMobileSidebarOpen,
@@ -143,21 +147,14 @@ export const AtmMiniView: React.FC = () => {
     addAtmMiniToCart,
     setIsMasterCartModalOpen,
     cartTotalCount,
-    autoCaptureSettings,
-    recordRushLogEntry,
-    revertAtmMiniTransaction,
+    txActivityLogs,
+    setIsAutoCaptureModalOpen,
+    isGmailConnected,
+    webhookChannelInfo,
+    pendingAutoCaptureCount,
   } = usePOS();
 
   const isOwner = shift.cashierSlot === 'owner' || shift.role === 'owner';
-
-  const savedAtmDraft = (() => {
-    try {
-      const raw = sessionStorage.getItem('jufat_atm_draft');
-      return raw ? JSON.parse(raw) : null;
-    } catch {
-      return null;
-    }
-  })();
 
   // 2 Primary Tabs: 'tarik_tunai' | 'transfer_topup'
   const [primaryTab, setPrimaryTab] = useState<'tarik_tunai' | 'transfer_topup'>('tarik_tunai');
@@ -168,17 +165,15 @@ export const AtmMiniView: React.FC = () => {
   const [bankName, setBankName] = useState('BRI');
   const [cardType, setCardType] = useState<AtmMiniTransaction['cardType']>('GPN');
   const [cardNumberLast4, setCardNumberLast4] = useState('7192');
-  const [customerName, setCustomerName] = useState<string>(savedAtmDraft?.customerName || '');
-  const [targetAccountOrPhone, setTargetAccountOrPhone] = useState<string>(
-    savedAtmDraft?.targetAccountOrPhone || ''
-  );
+  const [customerName, setCustomerName] = useState('');
+  const [targetAccountOrPhone, setTargetAccountOrPhone] = useState('');
   const [ewalletProvider, setEwalletProvider] = useState('DANA');
   const [mbankingApp, setMbankingApp] = useState(MBANKING_APPS[0]);
   const [mbankingType, setMbankingType] = useState(MBANKING_TYPES[0]);
   const [qrisProvider, setQrisProvider] = useState(QRIS_PROVIDERS[0]);
   const [qrisType, setQrisType] = useState(QRIS_TYPES[0]);
   const [qrisRrn, setQrisRrn] = useState('RRN-882901');
-  const [nominalInput, setNominalInput] = useState<string>(savedAtmDraft?.nominalInput || '500.000');
+  const [nominalInput, setNominalInput] = useState<string>('500.000');
   const [adminEdcFeeInput, setAdminEdcFeeInput] = useState<string>('3.000');
   const [counterFeeInput, setCounterFeeInput] = useState<string>('5.000');
   const nominal = parseExactRupiah(nominalInput);
@@ -207,11 +202,22 @@ export const AtmMiniView: React.FC = () => {
     }, 5500);
   };
 
-  // Table filter
+  // Table filter & activity logs view switcher
   const [filterType, setFilterType] = useState<string>('all');
   const [search, setSearch] = useState('');
   const [mobileTab, setMobileTab] = useState<'terminal' | 'history'>('terminal');
+  const [historyViewMode, setHistoryViewMode] = useState<'table' | 'logs'>('table');
   const [isQuickImportOpen, setIsQuickImportOpen] = useState(false);
+
+  // Edit ATM Mini Transaction modal state
+  const [editingAtmTx, setEditingAtmTx] = useState<AtmMiniTransaction | null>(null);
+  const [editStatus, setEditStatus] = useState<'sukses' | 'gagal'>('sukses');
+  const [editNominalInput, setEditNominalInput] = useState<string>('');
+  const [editAdminEdcInput, setEditAdminEdcInput] = useState<string>('');
+  const [editCounterFeeInput, setEditCounterFeeInput] = useState<string>('');
+  const [editCustomerName, setEditCustomerName] = useState<string>('');
+  const [editTargetAccount, setEditTargetAccount] = useState<string>('');
+  const [editNote, setEditNote] = useState<string>('');
 
   // Interactive Payment Dialog states
   const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
@@ -219,8 +225,7 @@ export const AtmMiniView: React.FC = () => {
   const cashReceivedInput = parseExactRupiah(cashReceivedInputText);
   const setCashReceivedInput = (val: number) =>
     setCashReceivedInputText(val > 0 ? Math.trunc(val).toLocaleString('id-ID') : '');
-  const [selectedTxDetail, setSelectedTxDetail] = useState<any | null>(null);
-  const [txToRevert, setTxToRevert] = useState<AtmMiniTransaction | null>(null);
+  const [selectedTxDetail, setSelectedTxDetail] = useState<AtmMiniTransaction | null>(null);
   const [atmMiniPaymentMethod, setAtmMiniPaymentMethod] = useState<'tunai' | 'qris' | 'hutang'>('tunai');
   const [atmMiniCustomerPhone, setAtmMiniCustomerPhone] = useState('');
   const [atmMiniDebtorName, setAtmMiniDebtorName] = useState('');
@@ -254,18 +259,6 @@ export const AtmMiniView: React.FC = () => {
 
   // Direct customer lookup from past ATM Mini, Agen, PPOB & contacts
   const lastAutoFilledNameRef = useRef<string>('');
-
-  // Auto-save form draft so switching tabs during busy hours never loses entered customer info
-  React.useEffect(() => {
-    try {
-      sessionStorage.setItem(
-        'jufat_atm_draft',
-        JSON.stringify({ customerName, targetAccountOrPhone, nominalInput })
-      );
-    } catch {
-      // ignore
-    }
-  }, [customerName, targetAccountOrPhone, nominalInput]);
 
   const customerDirectory = useMemo(
     () =>
@@ -525,112 +518,6 @@ export const AtmMiniView: React.FC = () => {
 
     setErrorMessage('');
 
-    // Mode Kilat (1-Klik Langsung Catat tanpa pop-up konfirmasi & struk)
-    if (autoCaptureSettings.rushModeAtmMini) {
-      let providerName = bankName;
-      let actualCardType: AtmMiniTransaction['cardType'] = cardType;
-      let maskedIdentifier = `5221 **** **** ${cardNumberLast4.trim() || '8888'}`;
-      let destination: string | undefined = undefined;
-
-      if (primaryTab === 'tarik_tunai') {
-        if (tarikChannel === 'kartu_debit') {
-          providerName = bankName;
-          actualCardType = cardType;
-          maskedIdentifier = `5221 **** **** ${cardNumberLast4.trim() || '8888'}`;
-          destination = `Kartu Debit ATM (${bankName} - ${cardType})`;
-        } else if (tarikChannel === 'ewallet') {
-          providerName = ewalletProvider;
-          actualCardType = 'E-Wallet';
-          maskedIdentifier = `EW-${ewalletProvider.toUpperCase()} · ${targetAccountOrPhone}`;
-          destination = `Tarik Tunai E-Wallet ${ewalletProvider} (${targetAccountOrPhone})`;
-        } else if (tarikChannel === 'mbanking') {
-          providerName = mbankingApp;
-          actualCardType = 'M-Banking';
-          maskedIdentifier = `APP ${mbankingApp.split(' ')[0]} · ${targetAccountOrPhone || 'Cardless'}`;
-          destination = `Tarik Tunai M-Banking ${mbankingApp} (${targetAccountOrPhone})`;
-        } else {
-          providerName = qrisProvider.split(' ')[0] + ' ' + (qrisProvider.split(' ')[1] || '');
-          actualCardType = 'QRIS';
-          maskedIdentifier = qrisRrn || `RRN-${Math.floor(100000 + Math.random() * 900000)}`;
-          destination = `Tarik Tunai QRIS · ${qrisProvider}`;
-        }
-      } else {
-        if (transferChannel === 'kartu_debit') {
-          providerName = bankName;
-          actualCardType = cardType;
-          maskedIdentifier = `5221 **** **** ${cardNumberLast4.trim() || '8888'}`;
-          destination = targetAccountOrPhone;
-        } else if (transferChannel === 'ewallet') {
-          providerName = ewalletProvider;
-          actualCardType = 'E-Wallet';
-          maskedIdentifier = `EW-${ewalletProvider.toUpperCase()} · ${targetAccountOrPhone}`;
-          destination = `${targetAccountOrPhone} (${ewalletProvider})`;
-        } else if (transferChannel === 'mbanking') {
-          providerName = mbankingApp;
-          actualCardType = 'M-Banking';
-          maskedIdentifier = `APP ${mbankingApp.split(' ')[0]} · Cardless`;
-          destination = targetAccountOrPhone
-            ? `${targetAccountOrPhone} [${mbankingType.split(' ')[0]}]`
-            : mbankingType;
-        } else {
-          providerName = qrisProvider.split(' ')[0] + ' ' + (qrisProvider.split(' ')[1] || '');
-          actualCardType = 'QRIS';
-          maskedIdentifier = qrisRrn || `RRN-${Math.floor(100000 + Math.random() * 900000)}`;
-          destination = `QRIS · ${qrisType}`;
-        }
-      }
-
-      const resolvedDisplayName =
-        customerName.trim() ||
-        (activeMode === 'qris_atm'
-          ? 'Pelanggan QRIS'
-          : activeMode === 'mbanking_atm'
-          ? 'Nasabah M-Banking'
-          : isCurrentChannelCard
-          ? 'Nasabah EDC'
-          : 'Nasabah');
-
-      const tx = recordAtmMiniTransaction(
-        activeMode,
-        providerName,
-        actualCardType,
-        maskedIdentifier,
-        resolvedDisplayName,
-        nominal,
-        adminEdcFee,
-        effectiveCounterFee,
-        destination,
-        note,
-        'tunai',
-        targetAccountOrPhone,
-        undefined,
-        adminDeductionType,
-        counterFeeDiscount > 0 ? counterFeeDiscount : undefined,
-        isTunaiKonter ? totalAdmin : totalDebited,
-        { suppressReceiptModal: true }
-      );
-
-      recordRushLogEntry({
-        txId: tx.id,
-        domain: 'atm_mini',
-        source: 'rush_tap',
-        sourceApp: providerName,
-        summary: `${primaryTab === 'tarik_tunai' ? 'Tarik Tunai' : 'Transfer/TopUp'} ${providerName} Rp ${nominal.toLocaleString('id-ID')}`,
-        customerName: tx.customerName,
-        targetNumber: targetAccountOrPhone || undefined,
-        amount: nominal,
-      });
-
-      setToastMessage(
-        `Mode Kilat: ${providerName} Rp ${nominal.toLocaleString('id-ID')} langsung dicatat ke Kas & Riwayat!`
-      );
-      setTimeout(() => setToastMessage(''), 4500);
-      setTargetAccountOrPhone('');
-      setNote('');
-      setCounterFeeDiscount(0);
-      return;
-    }
-
     // Default payment method & cash received in modal
     setAtmMiniPaymentMethod('tunai');
     setCashReceivedInput(isTunaiKonter ? totalAdmin : totalDebited);
@@ -865,24 +752,66 @@ export const AtmMiniView: React.FC = () => {
     setNote('');
   };
 
-  // Calculations for daily metrics
+  const openEditAtmModal = (tx: AtmMiniTransaction) => {
+    setEditingAtmTx(tx);
+    setEditStatus(tx.status === 'gagal' ? 'gagal' : 'sukses');
+    setEditNominalInput(tx.nominal > 0 ? Math.trunc(tx.nominal).toLocaleString('id-ID') : '0');
+    setEditAdminEdcInput(
+      tx.adminEdcFee > 0 ? Math.trunc(tx.adminEdcFee).toLocaleString('id-ID') : '0'
+    );
+    setEditCounterFeeInput(
+      tx.counterFee > 0 ? Math.trunc(tx.counterFee).toLocaleString('id-ID') : '0'
+    );
+    setEditCustomerName(tx.customerName);
+    setEditTargetAccount(tx.targetAccountOrPhone || '');
+    setEditNote(tx.note || '');
+  };
+
+  const handleSaveAtmEdit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingAtmTx) return;
+    const nextNominal = parseExactRupiah(editNominalInput);
+    const nextAdminEdc = parseExactRupiah(editAdminEdcInput);
+    const nextCounterFee = parseExactRupiah(editCounterFeeInput);
+
+    updateAtmMiniTransaction({
+      ...editingAtmTx,
+      status: editStatus,
+      nominal: nextNominal,
+      adminEdcFee: nextAdminEdc,
+      counterFee: nextCounterFee,
+      customerName: editCustomerName.trim() || editingAtmTx.customerName,
+      targetAccountOrPhone: editTargetAccount.trim() || undefined,
+      note: editNote.trim() || undefined,
+    });
+
+    setToastMessage(
+      `Perubahan transaksi ${editingAtmTx.traceNo} tersimpan & terekam otomatis di log aktivitas.`
+    );
+    setTimeout(() => setToastMessage(''), 4000);
+    setEditingAtmTx(null);
+  };
+
+  // Calculations for daily metrics (exclude failed transactions)
   const totalTarikHariIni = atmMiniTransactions
-    .filter((t) => t.type === 'tarik_tunai_atm')
+    .filter((t) => t.type === 'tarik_tunai_atm' && t.status !== 'gagal')
     .reduce((acc, t) => acc + t.nominal, 0);
 
   const totalTransferHariIni = atmMiniTransactions
-    .filter((t) => t.type === 'transfer_atm')
+    .filter((t) => t.type === 'transfer_atm' && t.status !== 'gagal')
     .reduce((acc, t) => acc + t.nominal, 0);
 
   const totalTopUpHariIni = atmMiniTransactions
-    .filter((t) => t.type === 'topup_ewallet_atm')
+    .filter((t) => t.type === 'topup_ewallet_atm' && t.status !== 'gagal')
     .reduce((acc, t) => acc + t.nominal, 0);
 
   const totalMbankingQrisHariIni = atmMiniTransactions
-    .filter((t) => t.type === 'mbanking_atm' || t.type === 'qris_atm')
+    .filter((t) => (t.type === 'mbanking_atm' || t.type === 'qris_atm') && t.status !== 'gagal')
     .reduce((acc, t) => acc + t.nominal, 0);
 
-  const totalLabaAtmMini = atmMiniTransactions.reduce((acc, t) => acc + t.counterFee, 0);
+  const totalLabaAtmMini = atmMiniTransactions
+    .filter((t) => t.status !== 'gagal')
+    .reduce((acc, t) => acc + t.counterFee, 0);
 
   const filteredTx = atmMiniTransactions.filter((tx) => {
     let matchesType = true;
@@ -1202,27 +1131,50 @@ export const AtmMiniView: React.FC = () => {
             </div>
           </div>
 
-          {/* Automation & Mode Kilat Controls + Pending/Recorded Strip */}
-          <AutoCaptureBanner domain="atm_mini" />
+          {/* One-Paste Multi-App & Auto-Capture Triggers */}
+          <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto] gap-2">
+            <button
+              type="button"
+              onClick={() => setIsQuickImportOpen(true)}
+              className="w-full min-h-[42px] px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl flex items-center justify-between gap-2 transition cursor-pointer active:scale-[0.99] shadow-2xs"
+            >
+              <span className="flex items-center gap-2 min-w-0">
+                <span className="w-6 h-6 rounded-lg bg-amber-400 text-slate-950 flex items-center justify-center shrink-0">
+                  <ClipboardPaste className="w-3.5 h-3.5" />
+                </span>
+                <span className="text-xs font-extrabold truncate">
+                  Tempel Struk Multi-Aplikasi
+                </span>
+              </span>
+              <span className="text-[10px] font-semibold text-amber-300 whitespace-nowrap shrink-0">
+                BRImo · DANA · BCA · QRIS →
+              </span>
+            </button>
 
-          {/* One-Paste Multi-App Quick Import Trigger */}
-          <button
-            type="button"
-            onClick={() => setIsQuickImportOpen(true)}
-            className="w-full min-h-[42px] px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl flex items-center justify-between gap-2 transition cursor-pointer active:scale-[0.99] shadow-2xs"
-          >
-            <span className="flex items-center gap-2 min-w-0">
-              <span className="w-6 h-6 rounded-lg bg-amber-400 text-slate-950 flex items-center justify-center shrink-0">
-                <ClipboardPaste className="w-3.5 h-3.5" />
-              </span>
-              <span className="text-xs font-extrabold truncate">
-                Tempel Struk Multi-Aplikasi
-              </span>
-            </span>
-            <span className="text-[10px] font-semibold text-amber-300 whitespace-nowrap shrink-0">
-              BRImo · DANA · BCA · QRIS →
-            </span>
-          </button>
+            <button
+              type="button"
+              onClick={() => setIsAutoCaptureModalOpen(true)}
+              className={`min-h-[42px] px-3.5 py-2 rounded-xl border text-xs font-extrabold flex items-center justify-center gap-1.5 transition cursor-pointer active:scale-[0.99] whitespace-nowrap shrink-0 ${
+                isGmailConnected || webhookChannelInfo?.connected
+                  ? 'bg-emerald-50 hover:bg-emerald-100 border-emerald-300 text-emerald-900'
+                  : 'bg-teal-50 hover:bg-teal-100 border-teal-200 text-teal-900'
+              }`}
+            >
+              <Zap
+                className={`w-4 h-4 shrink-0 ${
+                  isGmailConnected || webhookChannelInfo?.connected
+                    ? 'text-emerald-600'
+                    : 'text-teal-700'
+                }`}
+              />
+              <span>Otomatis SeaBank · QRIS</span>
+              {pendingAutoCaptureCount > 0 && (
+                <span className="px-1.5 py-0.5 text-[10px] font-black font-mono tabular-nums rounded bg-amber-400 text-slate-950">
+                  {pendingAutoCaptureCount}
+                </span>
+              )}
+            </button>
+          </div>
 
           {errorMessage && (
             <div className="p-3 bg-rose-50 border border-rose-200 text-rose-800 text-xs rounded-xl flex items-center justify-between gap-2 font-bold">
@@ -1911,26 +1863,8 @@ export const AtmMiniView: React.FC = () => {
 
             {/* Quick Presets & Dynamic Additives */}
             <div className="space-y-2 pt-0.5">
-              <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 font-medium">
+              <div className="flex items-center justify-between text-[11px] text-slate-500 font-medium">
                 <span>Pilih Cepat (Nominal Langsung):</span>
-                {atmMiniTransactions[0] && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const last = atmMiniTransactions[0];
-                      setNominal(last.nominal);
-                      setAdminEdcFee(last.adminEdcFee);
-                      setCounterFee(last.counterFee);
-                      if (last.customerName) setCustomerName(last.customerName);
-                      if (last.targetAccountOrPhone) setTargetAccountOrPhone(last.targetAccountOrPhone);
-                    }}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-200 font-bold text-[10.5px] transition cursor-pointer whitespace-nowrap"
-                    title="Isi ulang data transaksi terakhir"
-                  >
-                    <RotateCcw className="w-3 h-3" />
-                    <span>Ulangi Terakhir (Rp {atmMiniTransactions[0].nominal.toLocaleString('id-ID')})</span>
-                  </button>
-                )}
               </div>
               <div className="grid grid-cols-4 gap-1.5">
                 {[50000, 100000, 200000, 500000, 1000000, 1500000, 2000000, 5000000].map(
@@ -2276,15 +2210,9 @@ export const AtmMiniView: React.FC = () => {
           {/* Action / Submit Button */}
           <button
             type="submit"
-            className={`w-full py-3 font-extrabold rounded-xl shadow-md transition flex items-center justify-center gap-2 cursor-pointer active:scale-[0.99] ${
-              autoCaptureSettings.rushModeAtmMini
-                ? 'bg-amber-400 hover:bg-amber-300 text-slate-950 shadow-amber-900/15'
-                : 'bg-gradient-to-r from-teal-600 via-emerald-600 to-teal-600 hover:from-teal-500 hover:to-emerald-500 text-white shadow-teal-900/20'
-            }`}
+            className="w-full py-3 bg-gradient-to-r from-teal-600 via-emerald-600 to-teal-600 hover:from-teal-500 hover:to-emerald-500 text-white font-extrabold rounded-xl shadow-md shadow-teal-900/20 transition flex items-center justify-center gap-2 cursor-pointer active:scale-[0.99]"
           >
-            {autoCaptureSettings.rushModeAtmMini ? (
-              <Zap className="w-4 h-4 text-slate-950" />
-            ) : (primaryTab === 'transfer_topup' && transferChannel === 'qris') || (primaryTab === 'tarik_tunai' && tarikChannel === 'qris') ? (
+            {(primaryTab === 'transfer_topup' && transferChannel === 'qris') || (primaryTab === 'tarik_tunai' && tarikChannel === 'qris') ? (
               <QrCode className="w-4 h-4 text-amber-300" />
             ) : (primaryTab === 'tarik_tunai' && tarikChannel === 'ewallet') ||
               (primaryTab === 'transfer_topup' && transferChannel === 'ewallet') ? (
@@ -2296,9 +2224,7 @@ export const AtmMiniView: React.FC = () => {
               <CreditCard className="w-4 h-4 text-amber-300" />
             )}
             <span>
-              {autoCaptureSettings.rushModeAtmMini
-                ? `Catat Kilat 1-Klik · Rp ${nominal.toLocaleString('id-ID')} (Langsung Tunai)`
-                : primaryTab === 'tarik_tunai'
+              {primaryTab === 'tarik_tunai'
                 ? tarikChannel === 'kartu_debit'
                   ? 'Gesek Kartu & Proses Tarik Tunai'
                   : tarikChannel === 'ewallet'
@@ -2375,191 +2301,247 @@ export const AtmMiniView: React.FC = () => {
           </div>
         </div>
 
-        {/* Filter and Search Bar */}
-        <div className="p-3.5 bg-white border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
-          <div className="relative flex-1 min-w-[200px] max-w-sm">
-            <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Cari trace no, nama nasabah, bank, M-Banking, QRIS..."
-              className="w-full pl-9 pr-8 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-500 focus:bg-white"
-            />
-            {search && (
+        {/* Mode Switcher, Filter & Search Bar */}
+        <div className="p-3.5 bg-white border-b border-slate-200 space-y-2.5 shrink-0">
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
               <button
                 type="button"
-                onClick={() => setSearch('')}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-0.5 text-slate-400 hover:text-slate-700 cursor-pointer"
-                aria-label="Hapus pencarian"
+                onClick={() => setHistoryViewMode('table')}
+                className={`px-3 py-1.5 text-xs font-semibold rounded-md transition cursor-pointer whitespace-nowrap ${
+                  historyViewMode === 'table'
+                    ? 'bg-white text-slate-900 shadow-2xs font-bold'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
               >
-                <X className="w-3.5 h-3.5" />
+                Daftar Transaksi ({filteredTx.length})
               </button>
+              <button
+                type="button"
+                onClick={() => setHistoryViewMode('logs')}
+                className={`px-3 py-1.5 text-xs font-semibold rounded-md transition cursor-pointer whitespace-nowrap flex items-center gap-1.5 ${
+                  historyViewMode === 'logs'
+                    ? 'bg-white text-slate-900 shadow-2xs font-bold'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Clock className="w-3.5 h-3.5 text-teal-600 shrink-0" />
+                <span>
+                  Log Aktivitas ({txActivityLogs.filter((l) => l.domain === 'atm_mini').length})
+                </span>
+              </button>
+            </div>
+
+            {historyViewMode === 'table' && (
+              <div className="relative flex-1 min-w-[200px] max-w-sm">
+                <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Cari trace no, nama nasabah, bank, M-Banking, QRIS..."
+                  className="w-full pl-9 pr-8 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-500 focus:bg-white"
+                />
+                {search && (
+                  <button
+                    type="button"
+                    onClick={() => setSearch('')}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-0.5 text-slate-400 hover:text-slate-700 cursor-pointer"
+                    aria-label="Hapus pencarian"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
             )}
           </div>
 
-          <div className="flex items-center gap-1.5 overflow-x-auto max-w-full">
-            {[
-              { id: 'all', label: 'Semua' },
-              { id: 'kartu_debit', label: 'Kartu Debit' },
-              { id: 'ewallet', label: 'E-Wallet' },
-              { id: 'mbanking', label: 'M-Banking' },
-              { id: 'qris', label: 'QRIS' },
-            ].map((tab) => {
-              const active = filterType === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setFilterType(tab.id)}
-                  className={`min-h-[38px] px-3 py-1.5 text-xs font-bold rounded-xl transition cursor-pointer shrink-0 whitespace-nowrap ${
-                    active
-                      ? 'bg-teal-700 text-white shadow-xs font-black ring-1 ring-teal-800'
-                      : 'bg-slate-100 text-slate-700 hover:bg-teal-50 hover:text-teal-900'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              );
-            })}
-          </div>
+          {historyViewMode === 'table' && (
+            <div className="flex items-center gap-1.5 overflow-x-auto max-w-full">
+              {[
+                { id: 'all', label: 'Semua' },
+                { id: 'kartu_debit', label: 'Kartu Debit' },
+                { id: 'ewallet', label: 'E-Wallet' },
+                { id: 'mbanking', label: 'M-Banking' },
+                { id: 'qris', label: 'QRIS' },
+              ].map((tab) => {
+                const active = filterType === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setFilterType(tab.id)}
+                    className={`min-h-[38px] px-3 py-1.5 text-xs font-bold rounded-xl transition cursor-pointer shrink-0 whitespace-nowrap ${
+                      active
+                        ? 'bg-teal-700 text-white shadow-xs font-black ring-1 ring-teal-800'
+                        : 'bg-slate-100 text-slate-700 hover:bg-teal-50 hover:text-teal-900'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
 
-        {/* Transaction Table */}
+        {/* Transaction Table or Background Activity Log Feed */}
         <div className="flex-1 overflow-y-auto p-3 sm:p-4">
-          <div className="bg-white rounded-xl border border-slate-200 shadow-xs overflow-hidden">
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[720px] text-left border-collapse text-xs">
-              <thead>
-                <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold">
-                  <th className="py-2.5 px-3">Trace No / Tgl</th>
-                  <th className="py-2.5 px-3">Layanan</th>
-                  <th className="py-2.5 px-3">Kanal / Bank</th>
-                  <th className="py-2.5 px-3">Nasabah & No Tujuan / Ref</th>
-                  <th className="py-2.5 px-3 text-right">Nominal Pokok</th>
-                  <th className="py-2.5 px-3 text-right">Laba Jasa</th>
-                  <th className="py-2.5 px-3 text-right">Total Transaksi</th>
-                  <th className="py-2.5 px-3 text-center">Status</th>
-                  <th className="py-2.5 px-3 text-center">Aksi</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {filteredTx.length === 0 ? (
-                  <tr>
-                    <td colSpan={9} className="py-8 text-center text-slate-400">
-                      Belum ada transaksi tercatat untuk kategori ini
-                    </td>
+          {historyViewMode === 'logs' ? (
+            <BackgroundActivityFeedPanel
+              logs={txActivityLogs}
+              domain="atm_mini"
+              onSelectTxId={(txId) => {
+                const found = atmMiniTransactions.find((t) => t.id === txId);
+                if (found) setSelectedTxDetail(found);
+              }}
+            />
+          ) : (
+            <div className="bg-white rounded-xl border border-slate-200 shadow-xs overflow-hidden">
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[760px] text-left border-collapse text-xs">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold">
+                    <th className="py-2.5 px-3">Trace No / Tgl</th>
+                    <th className="py-2.5 px-3">Layanan</th>
+                    <th className="py-2.5 px-3">Kanal / Bank</th>
+                    <th className="py-2.5 px-3">Nasabah & No Tujuan / Ref</th>
+                    <th className="py-2.5 px-3 text-right">Nominal Pokok</th>
+                    <th className="py-2.5 px-3 text-right">Laba Jasa</th>
+                    <th className="py-2.5 px-3 text-right">Total Transaksi</th>
+                    <th className="py-2.5 px-3 text-center">Status</th>
+                    <th className="py-2.5 px-3 text-center">Aksi</th>
                   </tr>
-                ) : (
-                  filteredTx.map((tx) => (
-                    <tr key={tx.id} className="hover:bg-slate-50/80 transition">
-                      <td className="py-2.5 px-3 font-mono">
-                        <div className="font-bold text-slate-900">{tx.traceNo}</div>
-                        <div className="text-[10px] text-slate-400">{tx.date}</div>
-                      </td>
-                      <td className="py-2.5 px-3">
-                        <span
-                          className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
-                            tx.type === 'tarik_tunai_atm'
-                              ? 'bg-amber-100 text-amber-900'
-                              : tx.type === 'transfer_atm'
-                              ? 'bg-blue-100 text-blue-900'
-                              : tx.type === 'topup_ewallet_atm'
-                              ? 'bg-emerald-100 text-emerald-900'
-                              : tx.type === 'mbanking_atm'
-                              ? 'bg-purple-100 text-purple-900'
-                              : tx.type === 'ewallet_mbanking_atm'
-                              ? 'bg-indigo-100 text-indigo-900'
-                              : 'bg-teal-100 text-teal-900'
-                          }`}
-                        >
-                          {tx.type === 'tarik_tunai_atm'
-                            ? 'Tarik Tunai'
-                            : tx.type === 'transfer_atm'
-                            ? 'Transfer'
-                            : tx.type === 'topup_ewallet_atm'
-                            ? 'Top Up E-Wallet'
-                            : tx.type === 'mbanking_atm'
-                            ? 'M-Banking'
-                            : tx.type === 'ewallet_mbanking_atm'
-                            ? 'E-Wallet & M-Banking'
-                            : 'Sistem QRIS'}
-                        </span>
-                      </td>
-                      <td className="py-2.5 px-3">
-                        <div className="font-bold text-slate-800">{tx.bankName}</div>
-                        <div className="text-[10px] text-slate-400 font-mono">
-                          {tx.cardType} · {tx.cardNumberMasked}
-                        </div>
-                      </td>
-                      <td className="py-2.5 px-3">
-                        <div className="font-semibold text-slate-900">{tx.customerName}</div>
-                        {tx.targetAccountOrPhone && (
-                          <div className="text-[10px] text-slate-500 font-mono truncate max-w-[170px]">
-                            {tx.targetAccountOrPhone}
-                          </div>
-                        )}
-                      </td>
-                      <td className="py-2.5 px-3 text-right font-mono font-medium text-slate-800 tabular-nums">
-                        Rp {tx.nominal.toLocaleString('id-ID')}
-                      </td>
-                      <td className="py-2.5 px-3 text-right font-mono font-bold text-emerald-700 tabular-nums">
-                        +Rp {tx.counterFee.toLocaleString('id-ID')}
-                      </td>
-                      <td className="py-2.5 px-3 text-right font-mono font-extrabold text-slate-900 tabular-nums">
-                        <div>Rp {tx.totalDebited.toLocaleString('id-ID')}</div>
-                        {tx.type === 'tarik_tunai_atm' && tx.adminDeductionType === 'tunai_konter' && (
-                          <div className="text-[10px] font-bold text-emerald-700">
-                            +Admin Laci Rp {(tx.adminEdcFee + tx.counterFee).toLocaleString('id-ID')}
-                          </div>
-                        )}
-                        {tx.type === 'tarik_tunai_atm' && tx.adminDeductionType === 'potong_tunai' && (
-                          <div className="text-[10px] font-semibold text-amber-700">
-                            Potong Admin
-                          </div>
-                        )}
-                      </td>
-                      <td className="py-2.5 px-3 text-center">
-                        <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800 uppercase">
-                          {tx.status}
-                        </span>
-                      </td>
-                      <td className="py-2.5 px-3 text-center">
-                        <div className="flex items-center justify-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => setSelectedTxDetail(tx)}
-                            className="min-h-[34px] px-2.5 py-1.5 text-xs font-bold text-teal-800 hover:text-teal-950 bg-teal-50 hover:bg-teal-100 rounded-lg border border-teal-200 transition cursor-pointer whitespace-nowrap"
-                            title="Lihat Rincian Pembayaran"
-                          >
-                            Detail
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => openReceipt(tx)}
-                            className="min-h-[34px] px-2.5 py-1.5 text-xs font-bold text-slate-700 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-lg flex items-center gap-1 transition cursor-pointer whitespace-nowrap"
-                            title="Cetak Struk Transaksi"
-                          >
-                            <Printer className="w-3.5 h-3.5 text-slate-600" />
-                            <span>Struk</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setTxToRevert(tx)}
-                            className="min-h-[34px] px-2 py-1.5 text-xs font-bold text-slate-400 hover:text-rose-700 hover:bg-rose-50 rounded-lg transition cursor-pointer"
-                            title="Batalkan / Hapus Transaksi & Kembalikan Saldo"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredTx.length === 0 ? (
+                    <tr>
+                      <td colSpan={9} className="py-8 text-center text-slate-400">
+                        Belum ada transaksi tercatat untuk kategori ini
                       </td>
                     </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
+                  ) : (
+                    filteredTx.map((tx) => (
+                      <tr key={tx.id} className="hover:bg-slate-50/80 transition">
+                        <td className="py-2.5 px-3 font-mono">
+                          <div className="font-bold text-slate-900">{tx.traceNo}</div>
+                          <div className="text-[10px] text-slate-400">{tx.date}</div>
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <span
+                            className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                              tx.type === 'tarik_tunai_atm'
+                                ? 'bg-amber-100 text-amber-900'
+                                : tx.type === 'transfer_atm'
+                                ? 'bg-blue-100 text-blue-900'
+                                : tx.type === 'topup_ewallet_atm'
+                                ? 'bg-emerald-100 text-emerald-900'
+                                : tx.type === 'mbanking_atm'
+                                ? 'bg-purple-100 text-purple-900'
+                                : tx.type === 'ewallet_mbanking_atm'
+                                ? 'bg-indigo-100 text-indigo-900'
+                                : 'bg-teal-100 text-teal-900'
+                            }`}
+                          >
+                            {tx.type === 'tarik_tunai_atm'
+                              ? 'Tarik Tunai'
+                              : tx.type === 'transfer_atm'
+                              ? 'Transfer'
+                              : tx.type === 'topup_ewallet_atm'
+                              ? 'Top Up E-Wallet'
+                              : tx.type === 'mbanking_atm'
+                              ? 'M-Banking'
+                              : tx.type === 'ewallet_mbanking_atm'
+                              ? 'E-Wallet & M-Banking'
+                              : 'Sistem QRIS'}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <div className="font-bold text-slate-800">{tx.bankName}</div>
+                          <div className="text-[10px] text-slate-400 font-mono">
+                            {tx.cardType} · {tx.cardNumberMasked}
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <div className="font-semibold text-slate-900">{tx.customerName}</div>
+                          {tx.targetAccountOrPhone && (
+                            <div className="text-[10px] text-slate-500 font-mono truncate max-w-[170px]">
+                              {tx.targetAccountOrPhone}
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono font-medium text-slate-800 tabular-nums">
+                          Rp {tx.nominal.toLocaleString('id-ID')}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono font-bold text-emerald-700 tabular-nums">
+                          +Rp {tx.counterFee.toLocaleString('id-ID')}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono font-extrabold text-slate-900 tabular-nums">
+                          <div>Rp {tx.totalDebited.toLocaleString('id-ID')}</div>
+                          {tx.type === 'tarik_tunai_atm' && tx.adminDeductionType === 'tunai_konter' && (
+                            <div className="text-[10px] font-bold text-emerald-700">
+                              +Admin Laci Rp {(tx.adminEdcFee + tx.counterFee).toLocaleString('id-ID')}
+                            </div>
+                          )}
+                          {tx.type === 'tarik_tunai_atm' && tx.adminDeductionType === 'potong_tunai' && (
+                            <div className="text-[10px] font-semibold text-amber-700">
+                              Potong Admin
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-3 text-center">
+                          <span
+                            className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                              tx.status === 'gagal'
+                                ? 'bg-rose-100 text-rose-800'
+                                : 'bg-emerald-100 text-emerald-800'
+                            }`}
+                          >
+                            {tx.status}
+                          </span>
+                          {(tx.activityLogs?.length || 0) > 1 && (
+                            <div className="text-[10px] font-mono tabular-nums text-teal-700 mt-0.5">
+                              {tx.activityLogs!.length} log
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-3 text-center">
+                          <div className="flex items-center justify-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setSelectedTxDetail(tx)}
+                              className="min-h-[34px] px-2.5 py-1.5 text-xs font-bold text-teal-800 hover:text-teal-950 bg-teal-50 hover:bg-teal-100 rounded-lg border border-teal-200 transition cursor-pointer whitespace-nowrap"
+                              title="Lihat Rincian & Log Aktivitas"
+                            >
+                              Detail
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openEditAtmModal(tx)}
+                              className="min-h-[34px] px-2 py-1.5 text-xs font-bold text-slate-700 hover:text-emerald-800 bg-slate-100 hover:bg-emerald-50 rounded-lg flex items-center gap-1 transition cursor-pointer whitespace-nowrap"
+                              title="Ubah Status atau Nominal Transaksi"
+                            >
+                              <Edit2 className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openReceipt(tx)}
+                              className="min-h-[34px] px-2.5 py-1.5 text-xs font-bold text-slate-700 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-lg flex items-center gap-1 transition cursor-pointer whitespace-nowrap"
+                              title="Cetak Struk Transaksi"
+                            >
+                              <Printer className="w-3.5 h-3.5 text-slate-600" />
+                              <span>Struk</span>
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+              </div>
             </div>
-          </div>
+          )}
         </div>
       </div>
 
@@ -3217,30 +3199,32 @@ export const AtmMiniView: React.FC = () => {
       )}
 
       {/* ========================================================================= */}
-      {/* 2. DIALOG DETAIL RIWAYAT TRANSAKSI EDC (MODAL LIHAT DATA)                  */}
+      {/* 2. DIALOG DETAIL RIWAYAT TRANSAKSI EDC (MODAL LIHAT DATA & LOG AKTIVITAS) */}
       {/* ========================================================================= */}
       {selectedTxDetail && (() => {
+        const liveTx =
+          atmMiniTransactions.find((t) => t.id === selectedTxDetail.id) || selectedTxDetail;
         const isDetailCard =
-          selectedTxDetail.cardType !== 'M-Banking' &&
-          selectedTxDetail.cardType !== 'E-Wallet' &&
-          selectedTxDetail.cardType !== 'QRIS' &&
-          selectedTxDetail.type !== 'qris_atm' &&
-          selectedTxDetail.type !== 'mbanking_atm' &&
-          selectedTxDetail.type !== 'topup_ewallet_atm' &&
-          !selectedTxDetail.cardNumberMasked?.startsWith('EW-') &&
-          !selectedTxDetail.cardNumberMasked?.startsWith('APP ') &&
-          !selectedTxDetail.cardNumberMasked?.startsWith('RRN-');
+          liveTx.cardType !== 'M-Banking' &&
+          liveTx.cardType !== 'E-Wallet' &&
+          liveTx.cardType !== 'QRIS' &&
+          liveTx.type !== 'qris_atm' &&
+          liveTx.type !== 'mbanking_atm' &&
+          liveTx.type !== 'topup_ewallet_atm' &&
+          !liveTx.cardNumberMasked?.startsWith('EW-') &&
+          !liveTx.cardNumberMasked?.startsWith('APP ') &&
+          !liveTx.cardNumberMasked?.startsWith('RRN-');
 
         return (
           <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/80 backdrop-blur-xs overflow-y-auto animate-fade-in">
-            <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-md w-full overflow-hidden my-auto animate-scale-up">
-              <div className="p-4 bg-slate-900 text-white flex items-center justify-between">
+            <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-lg w-full overflow-hidden my-auto animate-scale-up flex flex-col max-h-[90vh]">
+              <div className="p-4 bg-slate-900 text-white flex items-center justify-between shrink-0">
                 <div className="flex items-center gap-2">
                   <CreditCard className="w-4 h-4 text-amber-400" />
                   <h3 className="text-sm font-bold">
                     {isDetailCard
-                      ? `Rincian Transaksi EDC #${selectedTxDetail.traceNo}`
-                      : `Rincian Transaksi Digital #${selectedTxDetail.traceNo}`}
+                      ? `Rincian Transaksi EDC #${liveTx.traceNo}`
+                      : `Rincian Transaksi Digital #${liveTx.traceNo}`}
                   </h3>
                 </div>
                 <button
@@ -3252,179 +3236,328 @@ export const AtmMiniView: React.FC = () => {
                 </button>
               </div>
 
-              <div className="p-4 space-y-3 text-xs">
+              <div className="p-4 space-y-3 text-xs overflow-y-auto flex-1">
+                <div className="flex justify-between pb-2 border-b border-slate-100">
+                  <span className="text-slate-500">Status Transaksi:</span>
+                  <span
+                    className={`font-bold uppercase ${
+                      liveTx.status === 'gagal' ? 'text-rose-700' : 'text-emerald-700'
+                    }`}
+                  >
+                    {liveTx.status}
+                  </span>
+                </div>
                 <div className="flex justify-between pb-2 border-b border-slate-100">
                   <span className="text-slate-500">Waktu Transaksi:</span>
-                  <span className="font-semibold text-slate-800">{selectedTxDetail.date}</span>
+                  <span className="font-semibold text-slate-800 font-mono tabular-nums">
+                    {liveTx.date}
+                  </span>
                 </div>
                 <div className="flex justify-between pb-2 border-b border-slate-100">
                   <span className="text-slate-500">Layanan:</span>
                   <span className="font-bold text-teal-800 uppercase">
-                    {selectedTxDetail.type === 'tarik_tunai_atm'
-                      ? (isDetailCard ? 'Tarik Tunai EDC' : 'Tarik Tunai')
-                      : selectedTxDetail.type === 'transfer_atm'
-                      ? (isDetailCard ? 'Transfer EDC' : 'Transfer Bank')
-                      : selectedTxDetail.type === 'topup_ewallet_atm'
+                    {liveTx.type === 'tarik_tunai_atm'
+                      ? isDetailCard
+                        ? 'Tarik Tunai EDC'
+                        : 'Tarik Tunai'
+                      : liveTx.type === 'transfer_atm'
+                      ? isDetailCard
+                        ? 'Transfer EDC'
+                        : 'Transfer Bank'
+                      : liveTx.type === 'topup_ewallet_atm'
                       ? 'Top Up E-Wallet'
-                      : selectedTxDetail.type === 'mbanking_atm'
+                      : liveTx.type === 'mbanking_atm'
                       ? 'Mobile Banking'
-                      : selectedTxDetail.type === 'ewallet_mbanking_atm'
+                      : liveTx.type === 'ewallet_mbanking_atm'
                       ? 'E-Wallet & M-Banking'
                       : 'Sistem QRIS'}
                   </span>
                 </div>
                 <div className="flex justify-between pb-2 border-b border-slate-100">
                   <span className="text-slate-500">Bank / Provider:</span>
-                  <span className="font-bold text-slate-800">{selectedTxDetail.bankName}</span>
+                  <span className="font-bold text-slate-800">{liveTx.bankName}</span>
                 </div>
                 <div className="flex justify-between pb-2 border-b border-slate-100">
                   <span className="text-slate-500">
                     {isDetailCard ? 'No Kartu:' : 'No Akun / Ref:'}
                   </span>
-                  <span className="font-mono font-bold text-slate-800">{selectedTxDetail.cardNumberMasked}</span>
+                  <span className="font-mono font-bold text-slate-800">
+                    {liveTx.cardNumberMasked}
+                  </span>
                 </div>
                 <div className="flex justify-between pb-2 border-b border-slate-100">
                   <span className="text-slate-500">Nama Nasabah:</span>
-                  <span className="font-bold text-slate-900">{selectedTxDetail.customerName}</span>
+                  <span className="font-bold text-slate-900">{liveTx.customerName}</span>
                 </div>
-                {selectedTxDetail.targetAccountOrPhone && (
+                {liveTx.targetAccountOrPhone && (
                   <div className="flex justify-between pb-2 border-b border-slate-100">
                     <span className="text-slate-500">No Tujuan:</span>
-                    <span className="font-mono font-bold text-teal-900">{selectedTxDetail.targetAccountOrPhone}</span>
+                    <span className="font-mono font-bold text-teal-900">
+                      {liveTx.targetAccountOrPhone}
+                    </span>
                   </div>
                 )}
                 <div className="flex justify-between pb-2 border-b border-slate-100">
                   <span className="text-slate-500">Nominal Pokok:</span>
-                  <span className="font-mono font-bold text-slate-900">Rp {selectedTxDetail.nominal.toLocaleString('id-ID')}</span>
+                  <span className="font-mono tabular-nums font-bold text-slate-900">
+                    Rp {liveTx.nominal.toLocaleString('id-ID')}
+                  </span>
                 </div>
                 <div className="flex justify-between pb-2 border-b border-slate-100">
                   <span className="text-slate-500">
                     {isDetailCard ? 'Biaya Admin EDC:' : 'Biaya Admin Transaksi / App:'}
                   </span>
-                  <span className="font-mono text-slate-700">Rp {selectedTxDetail.adminEdcFee.toLocaleString('id-ID')}</span>
+                  <span className="font-mono tabular-nums text-slate-700">
+                    Rp {liveTx.adminEdcFee.toLocaleString('id-ID')}
+                  </span>
                 </div>
                 <div className="flex justify-between pb-2 border-b border-slate-100">
                   <span className="text-emerald-700 font-bold">Laba Jasa Konter:</span>
-                  <span className="font-mono font-bold text-emerald-800">+Rp {selectedTxDetail.counterFee.toLocaleString('id-ID')}</span>
+                  <span className="font-mono tabular-nums font-bold text-emerald-800">
+                    +Rp {liveTx.counterFee.toLocaleString('id-ID')}
+                  </span>
                 </div>
                 <div className="flex justify-between pt-1 font-bold text-sm text-slate-900">
                   <span>
-                    {selectedTxDetail.type === 'tarik_tunai_atm' && selectedTxDetail.adminDeductionType === 'tunai_konter'
+                    {liveTx.type === 'tarik_tunai_atm' &&
+                    liveTx.adminDeductionType === 'tunai_konter'
                       ? 'Debet / Transfer Pokok:'
                       : 'Total Ditransfer / Didebet:'}
                   </span>
-                  <span className="font-mono font-black text-emerald-800">Rp {selectedTxDetail.totalDebited.toLocaleString('id-ID')}</span>
+                  <span className="font-mono tabular-nums font-black text-emerald-800">
+                    Rp {liveTx.totalDebited.toLocaleString('id-ID')}
+                  </span>
                 </div>
-                {selectedTxDetail.type === 'tarik_tunai_atm' && (
-                  selectedTxDetail.adminDeductionType === 'tunai_konter' ? (
+                {liveTx.type === 'tarik_tunai_atm' &&
+                  (liveTx.adminDeductionType === 'tunai_konter' ? (
                     <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-xs space-y-1 mt-1">
                       <div className="flex items-center justify-between font-bold text-amber-950">
                         <span>Uang Tarikan Diserahkan (Laci Keluar):</span>
-                        <span className="font-mono text-rose-700 font-black">
-                          -Rp {selectedTxDetail.cashHandedOrReceived.toLocaleString('id-ID')}
+                        <span className="font-mono tabular-nums text-rose-700 font-black">
+                          -Rp {liveTx.cashHandedOrReceived.toLocaleString('id-ID')}
                         </span>
                       </div>
                       <div className="flex items-center justify-between font-bold text-emerald-800">
                         <span>Admin Bayar Tunai (Masuk Uang Laci):</span>
-                        <span className="font-mono font-black">
-                          +Rp {(
-                            selectedTxDetail.isPartialPayment
-                              ? selectedTxDetail.paidAmount || 0
-                              : selectedTxDetail.paymentMethod === 'hutang'
-                              ? 0
-                              : selectedTxDetail.adminEdcFee + selectedTxDetail.counterFee
+                        <span className="font-mono tabular-nums font-black">
+                          +Rp{' '}
+                          {(liveTx.isPartialPayment
+                            ? liveTx.paidAmount || 0
+                            : liveTx.paymentMethod === 'hutang'
+                            ? 0
+                            : liveTx.adminEdcFee + liveTx.counterFee
                           ).toLocaleString('id-ID')}
                         </span>
                       </div>
-                      {selectedTxDetail.remainingDebt && selectedTxDetail.remainingDebt > 0 ? (
+                      {liveTx.remainingDebt && liveTx.remainingDebt > 0 ? (
                         <div className="flex items-center justify-between text-[11px] font-bold text-rose-700 pt-1 border-t border-emerald-200">
                           <span>Sisa Kasbon Admin:</span>
-                          <span className="font-mono">Rp {selectedTxDetail.remainingDebt.toLocaleString('id-ID')}</span>
+                          <span className="font-mono tabular-nums">
+                            Rp {liveTx.remainingDebt.toLocaleString('id-ID')}
+                          </span>
                         </div>
                       ) : null}
                     </div>
                   ) : (
                     <div className="flex items-center justify-between p-2 rounded-lg bg-amber-50 border border-amber-200 text-xs font-bold text-amber-950 mt-1">
                       <span>Uang Fisik Diserahkan (Laci):</span>
-                      <span className="font-mono text-rose-700 font-black">
-                        -Rp {selectedTxDetail.cashHandedOrReceived.toLocaleString('id-ID')}
-                        {selectedTxDetail.adminDeductionType === 'potong_tunai' && (
-                          <span className="text-[10px] text-amber-800 font-normal ml-1">(Potong Admin)</span>
+                      <span className="font-mono tabular-nums text-rose-700 font-black">
+                        -Rp {liveTx.cashHandedOrReceived.toLocaleString('id-ID')}
+                        {liveTx.adminDeductionType === 'potong_tunai' && (
+                          <span className="text-[10px] text-amber-800 font-normal ml-1">
+                            (Potong Admin)
+                          </span>
                         )}
                       </span>
                     </div>
-                  )
-                )}
+                  ))}
+
+                {/* Automatic Background Activity Timeline */}
+                <div className="pt-3 border-t border-slate-200 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
+                      <Clock className="w-3.5 h-3.5 text-teal-600" />
+                      <span>Histori Log Aktivitas Otomatis</span>
+                    </h4>
+                    <span className="text-[11px] font-mono tabular-nums text-slate-500">
+                      {(liveTx.activityLogs || []).length} entri
+                    </span>
+                  </div>
+                  <TransactionTimelineList
+                    logs={liveTx.activityLogs || []}
+                    fallbackCreatedDate={liveTx.date}
+                    fallbackSummary={`${liveTx.bankName} · ${liveTx.customerName} · Nominal Rp ${liveTx.nominal.toLocaleString('id-ID')}`}
+                  />
+                </div>
               </div>
 
-            <div className="p-4 bg-slate-50 border-t border-slate-200 flex gap-2">
-              <button
-                type="button"
-                onClick={() => setSelectedTxDetail(null)}
-                className="flex-1 py-2 text-xs font-bold text-slate-700 bg-white border border-slate-300 rounded-xl hover:bg-slate-100 cursor-pointer"
-              >
-                Tutup
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const tx = selectedTxDetail;
-                  setSelectedTxDetail(null);
-                  openReceipt(tx);
-                }}
-                className="flex-1 py-2 text-xs font-bold text-white bg-teal-700 hover:bg-teal-600 rounded-xl flex items-center justify-center gap-1.5 cursor-pointer"
-              >
-                <Printer className="w-3.5 h-3.5" />
-                <span>Cetak Ulang Struk</span>
-              </button>
+              <div className="p-3.5 bg-slate-50 border-t border-slate-200 flex flex-wrap gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setSelectedTxDetail(null)}
+                  className="px-3.5 py-2 text-xs font-bold text-slate-700 bg-white border border-slate-300 rounded-xl hover:bg-slate-100 cursor-pointer"
+                >
+                  Tutup
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const tx = liveTx;
+                    setSelectedTxDetail(null);
+                    openEditAtmModal(tx);
+                  }}
+                  className="flex-1 py-2 px-3 text-xs font-bold text-slate-800 bg-white border border-slate-300 hover:bg-slate-100 rounded-xl flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <Edit2 className="w-3.5 h-3.5 text-emerald-700" />
+                  <span>Ubah Status / Nominal</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const tx = liveTx;
+                    setSelectedTxDetail(null);
+                    openReceipt(tx);
+                  }}
+                  className="flex-1 py-2 px-3 text-xs font-bold text-white bg-teal-700 hover:bg-teal-600 rounded-xl flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>Cetak Ulang Struk</span>
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      );
-    })()}
+        );
+      })()}
 
-      {txToRevert && (
-        <div
-          className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4"
-          onClick={() => setTxToRevert(null)}
-        >
-          <div
-            className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-sm w-full p-5 space-y-4"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="space-y-1">
-              <h4 className="text-sm font-extrabold text-slate-900">
-                Batalkan Transaksi ATM Mini?
-              </h4>
-              <p className="text-xs text-slate-600">
-                Transaksi <strong>{txToRevert.bankName}</strong> sebesar{' '}
-                <strong className="font-mono text-slate-900">
-                  Rp {txToRevert.nominal.toLocaleString('id-ID')}
-                </strong>{' '}
-                ({txToRevert.customerName}) akan dihapus beserta mutasi kas laci &amp; saldo digitalnya.
-              </p>
-            </div>
-            <div className="flex items-center justify-end gap-2">
+      {/* ========================================================================= */}
+      {/* 3. DIALOG EDIT STATUS & NOMINAL TRANSAKSI ATM MINI                        */}
+      {/* ========================================================================= */}
+      {editingAtmTx && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/80 backdrop-blur-xs overflow-y-auto animate-fade-in">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-md w-full overflow-hidden my-auto animate-scale-up">
+            <div className="p-4 bg-slate-900 text-white flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-bold">Ubah Status &amp; Nominal ATM Mini</h3>
+                <p className="text-[11px] text-slate-300 font-mono">
+                  #{editingAtmTx.traceNo} · {editingAtmTx.bankName}
+                </p>
+              </div>
               <button
                 type="button"
-                onClick={() => setTxToRevert(null)}
-                className="px-3.5 py-2 text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl cursor-pointer"
+                onClick={() => setEditingAtmTx(null)}
+                className="text-slate-400 hover:text-white cursor-pointer"
               >
-                Batal
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  revertAtmMiniTransaction(txToRevert.id);
-                  setTxToRevert(null);
-                  setToastMessage('Transaksi dibatalkan dan saldo kas/digital dikembalikan.');
-                  setTimeout(() => setToastMessage(''), 4000);
-                }}
-                className="px-3.5 py-2 text-xs font-bold text-white bg-rose-600 hover:bg-rose-500 rounded-xl cursor-pointer"
-              >
-                Ya, Batalkan &amp; Kembalikan Saldo
+                <X className="w-4 h-4" />
               </button>
             </div>
+
+            <form onSubmit={handleSaveAtmEdit} className="p-4 space-y-3 text-xs">
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">Status Transaksi</label>
+                <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-100 rounded-lg">
+                  {[
+                    { id: 'sukses', label: 'Sukses' },
+                    { id: 'gagal', label: 'Gagal' },
+                  ].map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setEditStatus(opt.id as 'sukses' | 'gagal')}
+                      className={`py-2 px-3 rounded-md text-xs font-semibold transition cursor-pointer ${
+                        editStatus === opt.id
+                          ? 'bg-white text-slate-900 shadow-2xs font-bold'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="font-bold text-slate-700 block mb-1">Nama Nasabah *</label>
+                  <input
+                    type="text"
+                    required
+                    value={editCustomerName}
+                    onChange={(e) => setEditCustomerName(e.target.value)}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-500 focus:bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="font-bold text-slate-700 block mb-1">No Tujuan / Ref</label>
+                  <input
+                    type="text"
+                    value={editTargetAccount}
+                    onChange={(e) => setEditTargetAccount(e.target.value)}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg font-mono focus:outline-none focus:ring-2 focus:ring-teal-500 focus:bg-white"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2.5">
+                <div>
+                  <label className="font-bold text-slate-700 block mb-1">Nominal Pokok</label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    required
+                    value={editNominalInput}
+                    onChange={(e) => setEditNominalInput(sanitizeRupiahInput(e.target.value))}
+                    className="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-lg font-mono text-right font-bold tabular-nums focus:outline-none focus:ring-2 focus:ring-teal-500 focus:bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="font-bold text-slate-700 block mb-1">Admin EDC</label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={editAdminEdcInput}
+                    onChange={(e) => setEditAdminEdcInput(sanitizeRupiahInput(e.target.value))}
+                    className="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-lg font-mono text-right tabular-nums focus:outline-none focus:ring-2 focus:ring-teal-500 focus:bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="font-bold text-slate-700 block mb-1">Laba Konter</label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={editCounterFeeInput}
+                    onChange={(e) => setEditCounterFeeInput(sanitizeRupiahInput(e.target.value))}
+                    className="w-full px-2.5 py-2 bg-slate-50 border border-emerald-300 rounded-lg font-mono text-right font-bold text-emerald-800 tabular-nums focus:outline-none focus:ring-2 focus:ring-teal-500 focus:bg-white"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">Catatan (Opsional)</label>
+                <input
+                  type="text"
+                  value={editNote}
+                  onChange={(e) => setEditNote(e.target.value)}
+                  placeholder="Keterangan perubahan atau koreksi..."
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-500 focus:bg-white"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setEditingAtmTx(null)}
+                  className="px-3.5 py-2 border border-slate-200 rounded-lg text-slate-600 hover:bg-slate-100 font-semibold cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 bg-teal-700 hover:bg-teal-600 text-white rounded-lg font-bold shadow-xs cursor-pointer"
+                >
+                  Simpan &amp; Rekam Log
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

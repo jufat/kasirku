@@ -3,6 +3,7 @@ import http from 'http';
 import { createServer as createViteServer } from 'vite';
 import path from 'path';
 import fs from 'fs';
+import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -10,7 +11,8 @@ const __dirname = path.dirname(__filename);
 
 const DATA_DIR = path.resolve(__dirname, 'data');
 const SYNC_FILE = path.join(DATA_DIR, 'sync-store.json');
-const AUTO_CAPTURE_FILE = path.join(DATA_DIR, 'auto-capture-queue.json');
+const AUTO_CAPTURE_FILE = path.join(DATA_DIR, 'auto-capture-store.json');
+const SESSION_SIGNING_KEY = process.env.AUTO_CAPTURE_SESSION_KEY || crypto.randomBytes(32).toString('hex');
 
 // Ensure data directory exists
 if (!fs.existsSync(DATA_DIR)) {
@@ -30,20 +32,6 @@ let syncDatabase: Record<
   }
 > = {};
 
-interface ServerAutoCaptureItem {
-  id: string;
-  storeKey: string;
-  rawText: string;
-  sourceApp?: string;
-  domainHint?: 'atm_mini' | 'ppob';
-  receivedAt: string;
-  timestamp: number;
-  fingerprint: string;
-  status: 'pending' | 'recorded' | 'dismissed';
-}
-
-let autoCaptureQueue: Record<string, ServerAutoCaptureItem[]> = {};
-
 if (fs.existsSync(SYNC_FILE)) {
   try {
     const raw = fs.readFileSync(SYNC_FILE, 'utf-8');
@@ -51,16 +39,6 @@ if (fs.existsSync(SYNC_FILE)) {
   } catch (err) {
     console.error('Failed to load sync-store.json', err);
     syncDatabase = {};
-  }
-}
-
-if (fs.existsSync(AUTO_CAPTURE_FILE)) {
-  try {
-    const raw = fs.readFileSync(AUTO_CAPTURE_FILE, 'utf-8');
-    autoCaptureQueue = JSON.parse(raw);
-  } catch (err) {
-    console.error('Failed to load auto-capture-queue.json', err);
-    autoCaptureQueue = {};
   }
 }
 
@@ -72,44 +50,185 @@ function persistSyncDatabase() {
   }
 }
 
-function persistAutoCaptureQueue() {
+interface WebhookEventItem {
+  id: string;
+  appName: string;
+  title: string;
+  text: string;
+  receivedAtIso: string;
+}
+
+interface AutoCaptureChannelRecord {
+  channelId: string;
+  secretHash: string;
+  deviceLabel: string;
+  createdAt: string;
+  lastPushAt?: string;
+  events: WebhookEventItem[];
+}
+
+let autoCaptureChannels: Record<string, AutoCaptureChannelRecord> = {};
+
+if (fs.existsSync(AUTO_CAPTURE_FILE)) {
   try {
-    fs.writeFileSync(AUTO_CAPTURE_FILE, JSON.stringify(autoCaptureQueue, null, 2), 'utf-8');
+    autoCaptureChannels = JSON.parse(fs.readFileSync(AUTO_CAPTURE_FILE, 'utf-8')) || {};
   } catch (err) {
-    console.error('Failed to persist auto-capture-queue.json', err);
+    console.error('Failed to load auto-capture-store.json', err);
+    autoCaptureChannels = {};
   }
 }
 
-function normalizeStoreKey(raw?: unknown): string {
-  const str = typeof raw === 'string' ? raw : '';
-  const cleaned = str.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
-  return cleaned || 'JUFAT-AUTO';
+function persistAutoCaptureStore() {
+  try {
+    fs.writeFileSync(AUTO_CAPTURE_FILE, JSON.stringify(autoCaptureChannels, null, 2), 'utf-8');
+  } catch (err) {
+    console.error('Failed to persist auto-capture-store.json', err);
+  }
 }
 
-function serverFingerprint(text: string): string {
-  const norm = text
-    .trim()
-    .toLowerCase()
-    .replace(/\s+/g, ' ')
-    .replace(/\d{2}:\d{2}(?::\d{2})?/g, '');
-  let h = 0x811c9dc5;
-  for (let i = 0; i < norm.length; i++) {
-    h ^= norm.charCodeAt(i);
-    h = Math.imul(h, 0x01000193);
-  }
-  return `srv-${(h >>> 0).toString(36)}-${norm.length}`;
+function hashSecretSha256(secret: string): string {
+  return crypto.createHash('sha256').update(secret, 'utf8').digest('hex');
 }
+
+function timingSafeMatch(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function signChannelSessionToken(channelId: string): string {
+  const exp = Date.now() + 30 * 24 * 60 * 60 * 1000;
+  const payload = `${channelId}.${exp}`;
+  const sig = crypto
+    .createHmac('sha256', SESSION_SIGNING_KEY)
+    .update(payload)
+    .digest('hex');
+  return `${payload}.${sig}`;
+}
+
+function verifyChannelSessionToken(token: string | undefined): string | null {
+  if (!token) return null;
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  const [channelId, expStr, sig] = parts;
+  const exp = Number(expStr);
+  if (!channelId || !Number.isFinite(exp) || Date.now() > exp) return null;
+  const expectedSig = crypto
+    .createHmac('sha256', SESSION_SIGNING_KEY)
+    .update(`${channelId}.${expStr}`)
+    .digest('hex');
+  if (!timingSafeMatch(sig, expectedSig)) return null;
+  return channelId;
+}
+
+function parseCookies(req: express.Request): Record<string, string> {
+  const raw = req.headers.cookie;
+  const result: Record<string, string> = {};
+  if (!raw) return result;
+  for (const part of raw.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const k = part.slice(0, idx).trim();
+    const v = part.slice(idx + 1).trim();
+    try {
+      result[k] = decodeURIComponent(v);
+    } catch {
+      result[k] = v;
+    }
+  }
+  return result;
+}
+
+function setAutoCaptureSessionCookie(req: express.Request, res: express.Response, channelId: string) {
+  const token = signChannelSessionToken(channelId);
+  const isHttps =
+    req.secure ||
+    String(req.headers['x-forwarded-proto'] || '').toLowerCase() === 'https';
+  const attrs = [
+    `jufat_ac_sess=${encodeURIComponent(token)}`,
+    'Path=/',
+    'HttpOnly',
+    'Max-Age=2592000',
+    isHttps ? 'SameSite=None' : 'SameSite=Lax',
+  ];
+  if (isHttps) {
+    attrs.push('Secure', 'Partitioned');
+  }
+  res.setHeader('Set-Cookie', attrs.join('; '));
+}
+
+function clearAutoCaptureSessionCookie(req: express.Request, res: express.Response) {
+  const isHttps =
+    req.secure ||
+    String(req.headers['x-forwarded-proto'] || '').toLowerCase() === 'https';
+  const attrs = [
+    'jufat_ac_sess=',
+    'Path=/',
+    'HttpOnly',
+    'Max-Age=0',
+    isHttps ? 'SameSite=None' : 'SameSite=Lax',
+  ];
+  if (isHttps) {
+    attrs.push('Secure', 'Partitioned');
+  }
+  res.setHeader('Set-Cookie', attrs.join('; '));
+}
+
+function verifySameOriginOrRequestedWith(req: express.Request): boolean {
+  const origin = req.headers.origin;
+  const forwardedHost = String(req.headers['x-forwarded-host'] || '').split(',')[0].trim();
+  const expectedHost = forwardedHost || String(req.headers.host || '').trim();
+  if (origin) {
+    try {
+      const originHost = new URL(origin).host;
+      if (originHost === expectedHost) return true;
+    } catch {
+      return false;
+    }
+    return false;
+  }
+  return Boolean(req.headers['x-requested-with']);
+}
+
+const pushRateWindow: Record<string, { windowStart: number; count: number }> = {};
 
 async function startServer() {
   const app = express();
+  app.set('trust proxy', 1);
   const PORT = Number(process.env.PORT) || 3000;
 
   app.use('/api', express.json({ limit: '50mb' }));
-  app.use('/api', express.text({ type: 'text/*', limit: '2mb' }));
   app.use('/api', express.urlencoded({ extended: true, limit: '50mb' }));
 
-  // CORS headers
+  // Scoped CORS: never apply wildcard * to authenticated /api/auto-capture browser routes
   app.use((req, res, next) => {
+    if (req.path.startsWith('/api/auto-capture')) {
+      const origin = req.headers.origin;
+      const forwardedHost = String(req.headers['x-forwarded-host'] || '').split(',')[0].trim();
+      const expectedHost = forwardedHost || String(req.headers.host || '').trim();
+      if (origin) {
+        try {
+          if (new URL(origin).host === expectedHost) {
+            res.header('Access-Control-Allow-Origin', origin);
+            res.header('Access-Control-Allow-Credentials', 'true');
+            res.header('Vary', 'Origin');
+          }
+        } catch {
+          // Ignore malformed Origin
+        }
+      }
+      res.header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      res.header(
+        'Access-Control-Allow-Headers',
+        'Content-Type, X-Requested-With, X-Webhook-Secret'
+      );
+      if (req.method === 'OPTIONS') {
+        return res.sendStatus(200);
+      }
+      return next();
+    }
+
     res.header('Access-Control-Allow-Origin', '*');
     res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
     res.header(
@@ -125,141 +244,6 @@ async function startServer() {
   // Health / ping route
   app.get('/api/sync/ping', (req, res) => {
     res.json({ ok: true, timestamp: Date.now(), service: 'Ju-Fat Sync Engine' });
-  });
-
-  // Auto-Capture Webhook: receive forwarded phone notifications / SMS / receipts (POST or GET)
-  const handleAutoCaptureWebhook = (req: express.Request, res: express.Response) => {
-    const bodyObj =
-      typeof req.body === 'string'
-        ? { text: req.body }
-        : req.body && typeof req.body === 'object'
-        ? req.body
-        : {};
-
-    const storeKey = normalizeStoreKey(
-      req.query.code || req.query.storeKey || bodyObj.code || bodyObj.storeKey
-    );
-    const title = String(req.query.title || bodyObj.title || '').trim();
-    const appName = String(req.query.app || bodyObj.app || bodyObj.sourceApp || '').trim();
-    const message = String(
-      req.query.text ||
-        req.query.message ||
-        bodyObj.text ||
-        bodyObj.message ||
-        bodyObj.body ||
-        bodyObj.content ||
-        ''
-    ).trim();
-
-    const combinedLines = [appName ? `[${appName}]` : '', title, message]
-      .filter(Boolean)
-      .join('\n')
-      .trim();
-
-    if (!combinedLines) {
-      return res.status(400).json({
-        success: false,
-        message: 'Teks notifikasi / struk (text atau message) tidak boleh kosong.',
-      });
-    }
-
-    const fp = serverFingerprint(combinedLines);
-    const list = autoCaptureQueue[storeKey] || [];
-    const recentDuplicate = list.find(
-      (item) => item.fingerprint === fp && Date.now() - item.timestamp < 6 * 60 * 60 * 1000
-    );
-
-    if (recentDuplicate) {
-      return res.json({
-        success: true,
-        duplicate: true,
-        id: recentDuplicate.id,
-        storeKey,
-        message: 'Notifikasi struk yang sama sudah pernah diterima (anti-duplikat aktif).',
-      });
-    }
-
-    const domainHint =
-      req.query.domain === 'ppob' || bodyObj.domain === 'ppob'
-        ? 'ppob'
-        : req.query.domain === 'atm_mini' || bodyObj.domain === 'atm_mini'
-        ? 'atm_mini'
-        : undefined;
-
-    const entry: ServerAutoCaptureItem = {
-      id: `wh-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,
-      storeKey,
-      rawText: combinedLines,
-      sourceApp: appName || undefined,
-      domainHint,
-      receivedAt: new Date().toLocaleTimeString('id-ID', {
-        hour: '2-digit',
-        minute: '2-digit',
-        second: '2-digit',
-      }),
-      timestamp: Date.now(),
-      fingerprint: fp,
-      status: 'pending',
-    };
-
-    autoCaptureQueue[storeKey] = [entry, ...list].slice(0, 150);
-    persistAutoCaptureQueue();
-
-    return res.json({
-      success: true,
-      duplicate: false,
-      id: entry.id,
-      storeKey,
-      receivedAt: entry.receivedAt,
-      message: `Notifikasi diterima di antrean otomatis (${storeKey}).`,
-    });
-  };
-
-  app.post('/api/auto-capture/webhook', handleAutoCaptureWebhook);
-  app.get('/api/auto-capture/webhook', handleAutoCaptureWebhook);
-
-  app.get('/api/auto-capture/pending', (req, res) => {
-    const storeKey = normalizeStoreKey(req.query.code || req.query.storeKey);
-    const list = autoCaptureQueue[storeKey] || [];
-    const pending = list.filter((it) => it.status === 'pending');
-    res.json({
-      success: true,
-      storeKey,
-      pendingCount: pending.length,
-      items: pending,
-    });
-  });
-
-  app.post('/api/auto-capture/ack', (req, res) => {
-    const storeKey = normalizeStoreKey(req.body?.code || req.body?.storeKey);
-    const ids: string[] = Array.isArray(req.body?.ids) ? req.body.ids : [];
-    const action: 'recorded' | 'dismissed' =
-      req.body?.action === 'dismissed' ? 'dismissed' : 'recorded';
-
-    if (ids.length === 0) {
-      return res.json({ success: true, updated: 0 });
-    }
-
-    const idSet = new Set(ids);
-    const list = autoCaptureQueue[storeKey] || [];
-    let updated = 0;
-    autoCaptureQueue[storeKey] = list.map((item) => {
-      if (idSet.has(item.id) && item.status === 'pending') {
-        updated++;
-        return { ...item, status: action };
-      }
-      return item;
-    });
-    persistAutoCaptureQueue();
-
-    res.json({ success: true, storeKey, updated });
-  });
-
-  app.delete('/api/auto-capture/clear', (req, res) => {
-    const storeKey = normalizeStoreKey(req.query.code || req.body?.code);
-    autoCaptureQueue[storeKey] = [];
-    persistAutoCaptureQueue();
-    res.json({ success: true, storeKey, message: 'Antrean auto-capture dibersihkan.' });
   });
 
   // Generate a new sync code (e.g. JF-4829)
@@ -368,6 +352,194 @@ async function startServer() {
         transactionCount: room.data?.transactions?.length || 0,
         storeName: room.data?.storeProfile?.name || 'Ju-Fat Cell',
       },
+    });
+  });
+
+  // ===========================================================================
+  // AUTO-CAPTURE PUSH WEBHOOK ROUTES (HP Notification Forwarder -> POS Server)
+  // ===========================================================================
+
+  // Get current authenticated webhook channel info from HttpOnly session cookie
+  app.get('/api/auto-capture/session', (req, res) => {
+    const cookies = parseCookies(req);
+    const channelId = verifyChannelSessionToken(cookies.jufat_ac_sess);
+    if (!channelId || !autoCaptureChannels[channelId]) {
+      return res.json({ connected: false, channelId: null });
+    }
+    const ch = autoCaptureChannels[channelId];
+    return res.json({
+      connected: true,
+      channelId: ch.channelId,
+      deviceLabel: ch.deviceLabel,
+      createdAt: ch.createdAt,
+      lastPushAt: ch.lastPushAt || null,
+      queuedCount: ch.events.length,
+    });
+  });
+
+  // Create (or rotate) a dedicated HP Push Webhook channel
+  app.post('/api/auto-capture/channels', (req, res) => {
+    if (!verifySameOriginOrRequestedWith(req)) {
+      return res.status(403).json({ success: false, message: 'Permintaan lintas origin ditolak.' });
+    }
+    const deviceLabel = String(req.body?.deviceLabel || 'HP Owner').slice(0, 60).trim() || 'HP Owner';
+    const channelId = `JFH-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+    const webhookSecret = `jfs_${crypto.randomBytes(18).toString('hex')}`;
+
+    autoCaptureChannels[channelId] = {
+      channelId,
+      secretHash: hashSecretSha256(webhookSecret),
+      deviceLabel,
+      createdAt: new Date().toISOString(),
+      events: [],
+    };
+    persistAutoCaptureStore();
+    setAutoCaptureSessionCookie(req, res, channelId);
+
+    return res.json({
+      success: true,
+      channelId,
+      webhookSecret, // Shown once to paste into MacroDroid / Tasker
+      deviceLabel,
+    });
+  });
+
+  // Unlock an existing channel from another browser/PC using Channel ID + Webhook Secret
+  app.post('/api/auto-capture/channels/unlock', (req, res) => {
+    if (!verifySameOriginOrRequestedWith(req)) {
+      return res.status(403).json({ success: false, message: 'Permintaan lintas origin ditolak.' });
+    }
+    const channelId = String(req.body?.channelId || '').trim().toUpperCase();
+    const secret = String(req.body?.secret || '').trim();
+    const ch = autoCaptureChannels[channelId];
+    if (!ch || !secret || !timingSafeMatch(hashSecretSha256(secret), ch.secretHash)) {
+      return res.status(401).json({
+        success: false,
+        message: 'ID Kanal atau Kunci Rahasia Webhook tidak cocok.',
+      });
+    }
+    setAutoCaptureSessionCookie(req, res, ch.channelId);
+    return res.json({
+      success: true,
+      channelId: ch.channelId,
+      deviceLabel: ch.deviceLabel,
+      lastPushAt: ch.lastPushAt || null,
+      queuedCount: ch.events.length,
+    });
+  });
+
+  // Disconnect / clear cookie session
+  app.post('/api/auto-capture/disconnect', (req, res) => {
+    if (!verifySameOriginOrRequestedWith(req)) {
+      return res.status(403).json({ success: false, message: 'Permintaan lintas origin ditolak.' });
+    }
+    clearAutoCaptureSessionCookie(req, res);
+    return res.json({ success: true });
+  });
+
+  // External HTTP push endpoint called by Android MacroDroid / Tasker / Notisave
+  app.post('/api/auto-capture/push/:channelId', (req, res) => {
+    const channelId = String(req.params.channelId || '').trim().toUpperCase();
+    const ch = autoCaptureChannels[channelId];
+    if (!ch) {
+      return res.status(404).json({ success: false, message: 'Kanal tidak ditemukan.' });
+    }
+
+    const rawSecret = String(
+      req.headers['x-webhook-secret'] || req.body?.secret || ''
+    ).trim();
+    if (!rawSecret || !timingSafeMatch(hashSecretSha256(rawSecret), ch.secretHash)) {
+      return res.status(401).json({ success: false, message: 'Kunci webhook tidak valid.' });
+    }
+
+    // Per-channel rate limiting (max 60 events per 60s)
+    const nowMs = Date.now();
+    const rw = pushRateWindow[channelId] || { windowStart: nowMs, count: 0 };
+    if (nowMs - rw.windowStart > 60_000) {
+      rw.windowStart = nowMs;
+      rw.count = 0;
+    }
+    rw.count += 1;
+    pushRateWindow[channelId] = rw;
+    if (rw.count > 60) {
+      return res.status(429).json({ success: false, message: 'Terlalu banyak permintaan.' });
+    }
+
+    const cleanField = (val: unknown, maxLen: number) =>
+      String(val ?? '')
+        .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, ' ')
+        .trim()
+        .slice(0, maxLen);
+
+    const appName = cleanField(req.body?.appName || req.body?.app || req.body?.source, 120);
+    const title = cleanField(req.body?.title || req.body?.subject, 240);
+    const text = cleanField(req.body?.text || req.body?.body || req.body?.message, 2500);
+
+    if (!title && !text) {
+      return res.status(400).json({
+        success: false,
+        message: 'Isi notifikasi (title atau text) tidak boleh kosong.',
+      });
+    }
+
+    const evt: WebhookEventItem = {
+      id: `wh-${nowMs}-${crypto.randomBytes(3).toString('hex')}`,
+      appName: appName || 'Notifikasi HP',
+      title,
+      text,
+      receivedAtIso: new Date(nowMs).toISOString(),
+    };
+
+    ch.events = [evt, ...ch.events].slice(0, 100);
+    ch.lastPushAt = evt.receivedAtIso;
+    persistAutoCaptureStore();
+
+    return res.json({
+      success: true,
+      eventId: evt.id,
+      queuedCount: ch.events.length,
+    });
+  });
+
+  // Poll pending events for authenticated browser session
+  app.get('/api/auto-capture/pull', (req, res) => {
+    const cookies = parseCookies(req);
+    const channelId = verifyChannelSessionToken(cookies.jufat_ac_sess);
+    if (!channelId || !autoCaptureChannels[channelId]) {
+      return res.status(401).json({ success: false, message: 'Sesi kanal HP belum aktif.' });
+    }
+    const ch = autoCaptureChannels[channelId];
+    return res.json({
+      success: true,
+      channelId: ch.channelId,
+      lastPushAt: ch.lastPushAt || null,
+      events: ch.events,
+    });
+  });
+
+  // Acknowledge/remove consumed events
+  app.post('/api/auto-capture/ack', (req, res) => {
+    if (!verifySameOriginOrRequestedWith(req)) {
+      return res.status(403).json({ success: false, message: 'Permintaan lintas origin ditolak.' });
+    }
+    const cookies = parseCookies(req);
+    const channelId = verifyChannelSessionToken(cookies.jufat_ac_sess);
+    if (!channelId || !autoCaptureChannels[channelId]) {
+      return res.status(401).json({ success: false, message: 'Sesi kanal HP belum aktif.' });
+    }
+    const ackIds = Array.isArray(req.body?.eventIds)
+      ? req.body.eventIds.map((x: unknown) => String(x))
+      : [];
+    if (ackIds.length > 0) {
+      const idSet = new Set(ackIds);
+      autoCaptureChannels[channelId].events = autoCaptureChannels[channelId].events.filter(
+        (e) => !idSet.has(e.id)
+      );
+      persistAutoCaptureStore();
+    }
+    return res.json({
+      success: true,
+      remaining: autoCaptureChannels[channelId].events.length,
     });
   });
 

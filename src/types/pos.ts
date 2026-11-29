@@ -132,6 +132,35 @@ export type AtmMiniType =
   | 'qris_atm'
   | 'cek_saldo_atm';
 
+export type TransactionActivityAction =
+  | 'dibuat'
+  | 'nominal_diubah'
+  | 'status_diubah'
+  | 'pembayaran_hutang'
+  | 'data_diubah'
+  | 'dibatalkan';
+
+export interface TransactionActivityChange {
+  field: string;
+  label: string;
+  before: string;
+  after: string;
+}
+
+export interface TransactionActivityLogEntry {
+  id: string;
+  txId: string;
+  refNo: string;
+  domain: 'ppob' | 'atm_mini';
+  timestamp: string;
+  isoTimestamp: string;
+  action: TransactionActivityAction;
+  title: string;
+  summary: string;
+  actor: string;
+  changes?: TransactionActivityChange[];
+}
+
 export interface AtmMiniTransaction {
   id: string;
   terminalId: string;
@@ -159,6 +188,7 @@ export interface AtmMiniTransaction {
   discount?: number;
   note?: string;
   masterCartInvoiceNo?: string;
+  activityLogs?: TransactionActivityLogEntry[];
 }
 
 export type PPOBCategory =
@@ -195,9 +225,14 @@ export interface PPOBTransaction {
   profit: number;
   customerName: string;
   paymentMethod: 'tunai' | 'qris' | 'hutang';
-  status: 'sukses' | 'proses';
+  paidAmount?: number;
+  remainingDebt?: number;
+  isPartialPayment?: boolean;
+  dueDate?: string;
+  status: 'sukses' | 'proses' | 'gagal';
   discount?: number;
   masterCartInvoiceNo?: string;
+  activityLogs?: TransactionActivityLogEntry[];
 }
 
 export type ServiceStatus = 'antrean' | 'proses' | 'selesai' | 'diambil';
@@ -418,6 +453,82 @@ export interface SyncTransactionEvent {
   drawerCashDelta: number;
   digitalBalanceDelta: number;
   note?: string;
+}
+
+export type AutoCaptureSourceChannel = 'gmail' | 'webhook_hp' | 'manual_test';
+
+export type AutoCaptureCategoryBadge =
+  | 'SeaBank'
+  | 'Tarik Tunai QRIS'
+  | 'QRIS'
+  | 'E-Wallet'
+  | 'PPOB';
+
+export interface ConnectedGmailAccountInfo {
+  email: string;
+  status: 'connected' | 'needs_reconnect';
+  lastSyncedAt?: string | null;
+  error?: string | null;
+}
+
+export interface AutoCaptureSettings {
+  autoRecordDirect: boolean; // true = langsung catat ke Kas & Riwayat, false = masuk antrean review
+  treatIncomingQrisAsCashout: boolean; // QRIS masuk otomatis dicatat sebagai Tarik Tunai QRIS
+  qrisCashoutAdminScheme: 'potong_tunai' | 'tunai_konter' | 'tambah_transfer';
+  defaultSeabankCounterFee: number;
+  defaultQrisCounterFee: number;
+  defaultEwalletCounterFee: number;
+  defaultPpobProfit: number;
+  pollIntervalSeconds: number;
+  extraKeywords?: string; // Kata kunci tambahan dipisah koma untuk pencarian email berbeda
+}
+
+export interface AutoCaptureCapturedRecord {
+  id: string;
+  fingerprint: string;
+  sourceChannel: AutoCaptureSourceChannel;
+  sourceInboxEmail?: string;
+  sourceApp: string;
+  categoryBadge: AutoCaptureCategoryBadge;
+  domain: 'atm_mini' | 'ppob';
+  status: 'recorded' | 'pending_review' | 'ignored';
+  receivedAtIso: string;
+  receivedAtLabel: string;
+  referenceNo: string;
+  title: string;
+  summary: string;
+  rawSnippet: string;
+  recordedTxId?: string;
+  recordedRefNo?: string;
+  amount: number;
+  feeOrProfit: number;
+  confidence: 'tinggi' | 'sedang' | 'perlu_cek';
+  atmPayload?: {
+    atmType: AtmMiniType;
+    channel: 'kartu_debit' | 'ewallet' | 'mbanking' | 'qris';
+    bankName: string;
+    cardType: AtmMiniTransaction['cardType'];
+    cardNumberMasked: string;
+    customerName: string;
+    targetAccountOrPhone: string;
+    nominal: number;
+    adminEdcFee: number;
+    counterFee: number;
+    paymentMethod: 'tunai' | 'qris';
+    adminDeductionType: 'tambah_transfer' | 'potong_tunai' | 'tunai_konter';
+    note: string;
+  };
+  ppobPayload?: {
+    category: PPOBCategory;
+    provider: string;
+    targetNumber: string;
+    packageName: string;
+    hpp: number;
+    sellingPrice: number;
+    customerName: string;
+    paymentMethod: 'tunai' | 'qris';
+    note: string;
+  };
 }
 
 

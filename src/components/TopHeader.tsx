@@ -10,6 +10,7 @@ import {
   PanelBottomOpen,
   ShoppingCart,
   Users,
+  Zap,
 } from 'lucide-react';
 import { usePOS } from '../context/POSContext';
 import {
@@ -42,7 +43,13 @@ export const TopHeader: React.FC = () => {
     ppobTransactions,
     services,
     printOrders,
+    setIsAutoCaptureModalOpen,
+    isGmailConnected,
+    webhookChannelInfo,
+    pendingAutoCaptureCount,
   } = usePOS();
+
+  const isAutoCaptureLive = isGmailConnected || Boolean(webhookChannelInfo?.connected);
 
   const [clockData, setClockData] = useState<{
     time: string;
@@ -338,6 +345,33 @@ export const TopHeader: React.FC = () => {
             <span className="hidden sm:inline">
               {syncCode ? `Sync ${syncCode}` : 'Sync'}
             </span>
+          </button>
+
+          {/* Auto-Capture Button (SeaBank / QRIS / E-Wallet / PPOB) */}
+          <button
+            type="button"
+            onClick={() => setIsAutoCaptureModalOpen(true)}
+            className={`min-h-[38px] sm:min-h-[40px] flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-bold transition cursor-pointer active:scale-95 whitespace-nowrap shrink-0 ${
+              isAutoCaptureLive
+                ? 'bg-emerald-50 hover:bg-emerald-100 border-emerald-300 text-emerald-900'
+                : 'bg-slate-50 hover:bg-teal-50 border-slate-200 text-slate-700 hover:border-teal-300'
+            }`}
+            title="Catat Otomatis SeaBank, Tarik Tunai QRIS, E-Wallet & PPOB"
+          >
+            <Zap
+              className={`w-4 h-4 shrink-0 ${
+                isAutoCaptureLive ? 'text-emerald-600' : 'text-teal-600'
+              }`}
+            />
+            <span className="hidden xl:inline">Otomatis</span>
+            {isAutoCaptureLive && (
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
+            )}
+            {pendingAutoCaptureCount > 0 && (
+              <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 text-[10px] font-black font-mono tabular-nums rounded bg-amber-400 text-slate-950">
+                {pendingAutoCaptureCount}
+              </span>
+            )}
           </button>
 
           {/* Mobile Toggle Bottom Nav */}
