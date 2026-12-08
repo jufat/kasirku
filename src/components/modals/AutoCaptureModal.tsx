@@ -285,12 +285,12 @@ export const AutoCaptureModal: React.FC = () => {
         </div>
 
         {/* Segmented Navigation Tabs */}
-        <div className="px-4 sm:px-6 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2 flex-wrap shrink-0">
-          <div className="inline-flex bg-slate-200/80 p-1 rounded-xl gap-1">
+        <div className="px-3 sm:px-6 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2 flex-wrap shrink-0">
+          <div className="inline-flex max-w-full overflow-x-auto bg-slate-200/80 p-1 rounded-xl gap-1">
             <button
               type="button"
               onClick={() => setActiveTab('gmail_feed')}
-              className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
+              className={`min-h-[36px] px-2.5 sm:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-bold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0 ${
                 activeTab === 'gmail_feed'
                   ? 'bg-white text-slate-900 shadow-2xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -308,7 +308,7 @@ export const AutoCaptureModal: React.FC = () => {
             <button
               type="button"
               onClick={() => setActiveTab('hp_webhook')}
-              className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
+              className={`min-h-[36px] px-2.5 sm:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-bold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0 ${
                 activeTab === 'hp_webhook'
                   ? 'bg-white text-slate-900 shadow-2xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -324,7 +324,7 @@ export const AutoCaptureModal: React.FC = () => {
             <button
               type="button"
               onClick={() => setActiveTab('test_sim')}
-              className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
+              className={`min-h-[36px] px-2.5 sm:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-bold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0 ${
                 activeTab === 'test_sim'
                   ? 'bg-white text-slate-900 shadow-2xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -389,12 +389,58 @@ export const AutoCaptureModal: React.FC = () => {
                   </button>
                 </div>
 
-                {autoCaptureError && (
-                  <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold flex items-center gap-2">
-                    <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
-                    <span>{autoCaptureError}</span>
-                  </div>
-                )}
+                {autoCaptureError &&
+                  (autoCaptureError.startsWith('UNAUTHORIZED_DOMAIN:') ||
+                  autoCaptureError.includes('unauthorized-domain') ? (
+                    <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-950 text-xs space-y-2">
+                      <div className="flex items-start gap-2 font-bold text-rose-800">
+                        <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                        <span>
+                          Domain{' '}
+                          <code className="px-1.5 py-0.5 rounded bg-white border border-rose-200 font-mono">
+                            {autoCaptureError.startsWith('UNAUTHORIZED_DOMAIN:')
+                              ? autoCaptureError.replace('UNAUTHORIZED_DOMAIN:', '')
+                              : window.location.hostname}
+                          </code>{' '}
+                          belum diizinkan untuk login Google.
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-700 leading-relaxed">
+                        Karena Anda membuka aplikasi lewat domain hosting custom (seperti Vercel), Google/Firebase memblokir pop-up login demi keamanan sampai domain tersebut didaftarkan.
+                      </p>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            copyText(
+                              'domain',
+                              autoCaptureError.startsWith('UNAUTHORIZED_DOMAIN:')
+                                ? autoCaptureError.replace('UNAUTHORIZED_DOMAIN:', '')
+                                : window.location.hostname
+                            )
+                          }
+                          className="min-h-[32px] px-2.5 py-1 rounded-lg bg-white border border-rose-300 text-rose-900 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                        >
+                          {copiedField === 'domain' ? (
+                            <Check className="w-3 h-3" />
+                          ) : (
+                            <Copy className="w-3 h-3" />
+                          )}
+                          <span>
+                            {copiedField === 'domain' ? 'Domain Disalin' : 'Salin Nama Domain'}
+                          </span>
+                        </button>
+                        <span className="text-[11px] text-slate-600">
+                          Tambahkan di <strong>Firebase Console → Authentication → Settings → Authorized domains</strong>, atau buka lewat link aplikasi utama AI Studio.
+                        </span>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold flex items-center gap-2">
+                      <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                      <span>{autoCaptureError}</span>
+                    </div>
+                  ))}
 
                 {/* Connected Gmail Accounts List (Supports multiple different Gmail accounts simultaneously) */}
                 {gmailAccounts.length > 0 && (

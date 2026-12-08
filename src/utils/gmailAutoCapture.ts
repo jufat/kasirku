@@ -85,6 +85,22 @@ export const signInForGmailAutoCapture = async (
       email: resolvedEmail,
       accessToken: credential.accessToken,
     };
+  } catch (err: any) {
+    const code = err?.code || '';
+    const msg = String(err?.message || '');
+    const host = typeof window !== 'undefined' ? window.location.hostname : 'domain ini';
+    if (code === 'auth/unauthorized-domain' || msg.includes('auth/unauthorized-domain')) {
+      throw new Error(
+        `UNAUTHORIZED_DOMAIN:${host}`
+      );
+    }
+    if (code === 'auth/popup-blocked') {
+      throw new Error('Jendela login Google diblokir oleh browser. Izinkan pop-up lalu coba lagi.');
+    }
+    if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+      throw new Error('Login Google dibatalkan sebelum selesai.');
+    }
+    throw err;
   } finally {
     isSigningIn = false;
   }

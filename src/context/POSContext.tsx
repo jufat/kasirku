@@ -4625,6 +4625,14 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         },
         body: JSON.stringify({ deviceLabel }),
       });
+      const contentType = res.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) {
+        return {
+          success: false,
+          message:
+            'Server API tidak aktif di domain statis ini (misal Vercel). Buka lewat link aplikasi utama AI Studio / Node server agar kanal webhook HP aktif.',
+        };
+      }
       const json = await res.json();
       if (!res.ok || !json.success) {
         return { success: false, message: json?.message || 'Gagal membuat kanal notifikasi HP.' };
@@ -4656,6 +4664,14 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         },
         body: JSON.stringify({ channelId, secret }),
       });
+      const contentType = res.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) {
+        return {
+          success: false,
+          message:
+            'Server API tidak aktif di domain statis ini. Buka lewat link aplikasi utama AI Studio / Node server.',
+        };
+      }
       const json = await res.json();
       if (!res.ok || !json.success) {
         return { success: false, message: json?.message || 'Gagal membuka kanal.' };
