@@ -14,14 +14,11 @@ import {
   Banknote,
   ChevronRight,
   ArrowUp,
-  ArrowDown,
-  Eye,
-  EyeOff,
   X,
   Coins,
   Sliders,
-  BookOpen,
   Printer,
+  FileText,
 } from 'lucide-react';
 import { usePOS } from '../../context/POSContext';
 import { KasThermalReceiptModal } from '../modals/KasThermalReceiptModal';
@@ -38,10 +35,8 @@ export const KasHarianView: React.FC = () => {
     debts,
     setActiveTab,
     isBottomNavVisible,
+    openReportCenter,
   } = usePOS();
-
-  // Ledger Sub-Tab: 'buku_kas' (Semua Arus Kas Masuk/Keluar) vs 'mutasi_laci' (Khusus Uang Tunai Fisik Laci)
-  const [activeLedgerTab, setActiveLedgerTab] = useState<'buku_kas' | 'mutasi_laci'>('buku_kas');
 
   // Filters
   const [filterType, setFilterType] = useState<'all' | 'masuk' | 'keluar' | 'non_tunai'>('all');
@@ -53,12 +48,6 @@ export const KasHarianView: React.FC = () => {
   const pageContainerRef = useRef<HTMLDivElement>(null);
   const tableScrollRef = useRef<HTMLDivElement>(null);
   const [isScrolledDown, setIsScrolledDown] = useState(false);
-  const [showKpiCards, setShowKpiCards] = useState(() => {
-    if (typeof window !== 'undefined') {
-      return window.innerWidth >= 768;
-    }
-    return true;
-  });
 
   // Dynamic Drawer Cash & Modal Awal Editor State
   const [isCashDrawerModalOpen, setIsCashDrawerModalOpen] = useState(false);
@@ -97,6 +86,8 @@ export const KasHarianView: React.FC = () => {
     { id: 'jasa_transfer', label: 'Mini ATM / EDC' },
     { id: 'service_hp', label: 'Service HP' },
     { id: 'percetakan', label: 'Percetakan' },
+    { id: 'gadai_cair', label: 'Pencairan Gadai' },
+    { id: 'gadai_tebus', label: 'Tebus / Jasa Gadai' },
     { id: 'piutang_masuk', label: 'Bayar Kasbon' },
     { id: 'belanja_stok', label: 'Belanja Stok' },
     { id: 'operasional_keluar', label: 'Operasional Toko' },
@@ -104,16 +95,11 @@ export const KasHarianView: React.FC = () => {
     { id: 'lain_lain', label: 'Penyesuaian Fisik / Lain-lain' },
   ];
 
-  // Filtered mutations dynamically based on activeLedgerTab & filters
+  // Filtered mutations dynamically based on filters
   const filteredMutations = mutations.filter((m) => {
-    // If in Mutasi Laci tab, show only transactions affecting the physical cash drawer
-    if (activeLedgerTab === 'mutasi_laci' && m.paymentMethod !== 'tunai') {
-      return false;
-    }
-
     let matchesType = true;
     if (filterType === 'masuk') {
-      matchesType = m.type === 'masuk' && (activeLedgerTab === 'mutasi_laci' ? m.paymentMethod === 'tunai' : true);
+      matchesType = m.type === 'masuk';
     } else if (filterType === 'keluar') {
       matchesType = m.type === 'keluar';
     } else if (filterType === 'non_tunai') {
@@ -143,21 +129,6 @@ export const KasHarianView: React.FC = () => {
     }
   };
 
-  // Instant Column Jump Handler from Top
-  const jumpToColumn = (column: 'waktu' | 'kategori' | 'keterangan' | 'nominal' | 'saldo') => {
-    if (!tableScrollRef.current) return;
-    const { scrollWidth, clientWidth } = tableScrollRef.current;
-    const maxScroll = Math.max(1, scrollWidth - clientWidth);
-    let target = 0;
-    if (column === 'waktu') target = 0;
-    else if (column === 'kategori') target = maxScroll * 0.16;
-    else if (column === 'keterangan') target = maxScroll * 0.35;
-    else if (column === 'nominal') target = maxScroll * 0.78;
-    else if (column === 'saldo') target = maxScroll;
-
-    tableScrollRef.current.scrollTo({ left: target, behavior: 'smooth' });
-  };
-
   // Vertical Scroll back to very top
   const scrollToTop = () => {
     if (pageContainerRef.current) {
@@ -165,14 +136,6 @@ export const KasHarianView: React.FC = () => {
     }
     if (tableScrollRef.current) {
       tableScrollRef.current.scrollTo({ top: 0, behavior: 'smooth' });
-    }
-  };
-
-  // Vertical Scroll down to Table
-  const scrollToTable = () => {
-    const el = document.getElementById('buku-kas-table-section');
-    if (el) {
-      el.scrollIntoView({ behavior: 'smooth' });
     }
   };
 
@@ -240,70 +203,11 @@ export const KasHarianView: React.FC = () => {
         <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 mb-3">
           <div>
             <h2 className="text-base sm:text-lg font-extrabold text-slate-900 leading-tight">
-              Buku Arus Kas Harian & Mutasi Laci
+              Kas Harian &amp; Saldo Laci
             </h2>
             <p className="text-xs text-slate-500">
-              Pencatatan kas masuk, keluar, dan penyesuaian saldo laci bebas angka berapa saja.
+              Pencatatan kas masuk, keluar, dan penyesuaian saldo laci kasir.
             </p>
-
-            {/* Sub-Tabs: Buku Kas vs Mutasi Laci & Quick Controls */}
-            <div className="flex items-center gap-2 mt-2 flex-wrap">
-              <div className="flex items-center gap-1.5 bg-slate-100 p-1.5 rounded-2xl border border-slate-200/80">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setActiveLedgerTab('buku_kas');
-                    setFilterType('all');
-                  }}
-                  className={`px-3.5 py-2 text-xs font-bold rounded-xl transition cursor-pointer flex items-center gap-2 active:scale-95 ${
-                    activeLedgerTab === 'buku_kas'
-                      ? 'bg-teal-900 text-white shadow-sm font-extrabold ring-1 ring-teal-800'
-                      : 'text-slate-600 hover:text-slate-900 font-semibold'
-                  }`}
-                >
-                  <BookOpen className="w-4 h-4 text-teal-300" />
-                  <span>Buku Kas (Semua Arus Kas)</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setActiveLedgerTab('mutasi_laci');
-                    setFilterType('all');
-                  }}
-                  className={`px-3.5 py-2 text-xs font-bold rounded-xl transition cursor-pointer flex items-center gap-2 active:scale-95 ${
-                    activeLedgerTab === 'mutasi_laci'
-                      ? 'bg-amber-600 text-white shadow-sm font-extrabold ring-1 ring-amber-500'
-                      : 'text-slate-600 hover:text-slate-900 font-semibold'
-                  }`}
-                >
-                  <Wallet className="w-4 h-4 text-amber-200" />
-                  <span>Mutasi Laci (Khusus Fisik)</span>
-                </button>
-              </div>
-
-              {/* Toggle KPI Cards */}
-              <button
-                type="button"
-                onClick={() => setShowKpiCards(!showKpiCards)}
-                className="px-2.5 py-1.5 text-xs font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl transition cursor-pointer flex items-center gap-1.5"
-                title={showKpiCards ? 'Sembunyikan kartu ringkasan agar tabel lebih lega' : 'Tampilkan kartu ringkasan'}
-              >
-                {showKpiCards ? <EyeOff className="w-3.5 h-3.5 text-slate-500" /> : <Eye className="w-3.5 h-3.5 text-teal-600" />}
-                <span>{showKpiCards ? 'Ringkas Kartu' : 'Buka Kartu'}</span>
-              </button>
-
-              {/* Jump to Table */}
-              <button
-                type="button"
-                onClick={scrollToTable}
-                className="px-2.5 py-1.5 text-xs font-bold bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-200 rounded-xl transition cursor-pointer flex items-center gap-1"
-                title="Gulir layar langsung ke tabel mutasi"
-              >
-                <ArrowDown className="w-3.5 h-3.5 text-teal-700" />
-                <span>Ke Tabel ↓</span>
-              </button>
-            </div>
           </div>
 
           <div className="flex items-center gap-2 flex-wrap w-full sm:w-auto">
@@ -348,12 +252,22 @@ export const KasHarianView: React.FC = () => {
               <Printer className="w-3.5 h-3.5 text-teal-600" />
               <span>Cetak Termal</span>
             </button>
+
+            {/* Cetak PDF Laporan Kas Harian */}
+            <button
+              type="button"
+              onClick={() => openReportCenter(['ringkasan', 'kas_harian', 'shift'])}
+              className="px-3 py-2 text-xs font-bold bg-slate-900 hover:bg-slate-800 text-white rounded-xl shadow-xs flex items-center gap-1.5 transition cursor-pointer active:scale-95"
+              title="Unduh atau cetak laporan kas harian dalam format PDF A4"
+            >
+              <FileText className="w-3.5 h-3.5 text-emerald-300" />
+              <span>Laporan PDF</span>
+            </button>
           </div>
         </div>
 
-        {/* Dynamic KPI Cards Grid (Collapsible to compact bar) */}
-        {showKpiCards ? (
-          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-2.5">
+        {/* Dynamic KPI Cards Grid */}
+        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-2.5">
             {/* 1. Saldo Kas Laci (Net Cash in Drawer) - CLICKABLE TO ADJUST TO ANY AMOUNT */}
             <div
               onClick={handleOpenAdjustDrawer}
@@ -467,43 +381,6 @@ export const KasHarianView: React.FC = () => {
               </div>
             </div>
           </div>
-        ) : (
-          <div className="flex items-center gap-2 overflow-x-auto py-1 text-xs">
-            <div
-              onClick={handleOpenAdjustDrawer}
-              className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl flex items-center gap-2 cursor-pointer font-bold shrink-0 shadow-xs"
-              title="Klik untuk tulis saldo laci"
-            >
-              <Wallet className="w-3.5 h-3.5 text-amber-400" />
-              <span>Laci: Rp {drawerCashBalance.toLocaleString('id-ID')}</span>
-              <Edit3 className="w-3 h-3 text-amber-300 opacity-70" />
-            </div>
-            <div
-              onClick={handleOpenStartingCash}
-              className="px-3 py-1.5 bg-amber-100 hover:bg-amber-200 text-amber-900 rounded-xl flex items-center gap-1.5 cursor-pointer font-bold shrink-0 border border-amber-200"
-              title="Klik untuk ubah modal awal"
-            >
-              <Banknote className="w-3.5 h-3.5 text-amber-700" />
-              <span>Modal: Rp {(shift.startingCash || 0).toLocaleString('id-ID')}</span>
-            </div>
-            <div className="px-3 py-1.5 bg-emerald-100 text-emerald-900 rounded-xl font-bold shrink-0 border border-emerald-200">
-              Masuk: +Rp {totalMasukTunai.toLocaleString('id-ID')}
-            </div>
-            <div className="px-3 py-1.5 bg-rose-100 text-rose-900 rounded-xl font-bold shrink-0 border border-rose-200">
-              Keluar: -Rp {totalKeluarTunai.toLocaleString('id-ID')}
-            </div>
-            <div className="px-3 py-1.5 bg-blue-100 text-blue-900 rounded-xl font-bold shrink-0 border border-blue-200">
-              QRIS: Rp {totalNonTunai.toLocaleString('id-ID')}
-            </div>
-            <div
-              onClick={() => setActiveTab('hutang_retur')}
-              className="px-3 py-1.5 bg-purple-100 hover:bg-purple-200 text-purple-900 rounded-xl font-bold shrink-0 border border-purple-200 cursor-pointer"
-              title="Buka buku kasbon"
-            >
-              Kasbon: Rp {totalKasbonAktif.toLocaleString('id-ID')}
-            </div>
-          </div>
-        )}
       </div>
 
       {/* Filter and Search Bar */}
@@ -603,35 +480,6 @@ export const KasHarianView: React.FC = () => {
         }`}
       >
         <div className="bg-white rounded-xl border border-slate-200 shadow-xs flex flex-col flex-1 h-full min-h-0 overflow-hidden relative">
-          {/* Compact Column Jump Strip */}
-          <div className="bg-slate-50 border-b border-slate-200 px-3 py-2 flex items-center justify-between gap-2 shrink-0 overflow-x-auto">
-            <div className="flex items-center gap-1.5 text-[11px] shrink-0">
-              <span className="text-slate-500 font-bold mr-1">Lompat Kolom:</span>
-              {[
-                { id: 'waktu', label: 'Waktu' },
-                { id: 'kategori', label: 'Kategori' },
-                { id: 'keterangan', label: 'Keterangan' },
-                { id: 'nominal', label: 'Nominal (Rp)' },
-                { id: 'saldo', label: 'Saldo Akhir' },
-              ].map((col) => (
-                <button
-                  key={col.id}
-                  type="button"
-                  onClick={() => jumpToColumn(col.id as any)}
-                  className={`px-2.5 py-1 min-h-[30px] rounded-lg border font-bold whitespace-nowrap cursor-pointer transition ${
-                    col.id === 'saldo'
-                      ? 'bg-amber-50 hover:bg-amber-100 border-amber-300 text-amber-900'
-                      : 'bg-white hover:bg-slate-100 border-slate-200 text-slate-700'
-                  }`}
-                >
-                  {col.label}
-                </button>
-              ))}
-            </div>
-            <span className="text-[11px] text-slate-400 hidden sm:inline whitespace-nowrap">
-              Geser tabel ke samping untuk detail penuh
-            </span>
-          </div>
 
           {/* Table Body Container */}
           <div
@@ -687,6 +535,8 @@ export const KasHarianView: React.FC = () => {
                                 ? 'bg-violet-100 text-violet-800'
                                 : m.category === 'percetakan'
                                 ? 'bg-emerald-100 text-emerald-800'
+                                : m.category === 'gadai_cair' || m.category === 'gadai_tebus'
+                                ? 'bg-amber-100 text-amber-900'
                                 : m.category === 'piutang_masuk'
                                 ? 'bg-purple-100 text-purple-800'
                                 : m.category === 'lain_lain'

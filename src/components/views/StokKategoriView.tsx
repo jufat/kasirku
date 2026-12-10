@@ -18,6 +18,7 @@ import {
   ChevronUp,
   ChevronDown,
   Calculator,
+  FileText,
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { usePOS } from '../../context/POSContext';
@@ -54,6 +55,7 @@ export const StokKategoriView: React.FC = () => {
     downloadExcelTemplate,
     addCashMutation,
     drawerCashBalance,
+    openReportCenter,
   } = usePOS();
 
   const [selectedCat, setSelectedCat] = useState<string>('Semua');
@@ -648,6 +650,16 @@ export const StokKategoriView: React.FC = () => {
           >
             <Download className="w-3.5 h-3.5 text-slate-600" />
             <span>Ekspor</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => openReportCenter(['ringkasan', 'stok'])}
+            className="px-2.5 min-h-[36px] text-xs font-bold bg-slate-900 hover:bg-slate-800 text-white rounded-lg flex items-center gap-1 transition cursor-pointer whitespace-nowrap shrink-0"
+            title="Unduh / Cetak PDF Daftar Stok, HPP & Nilai Aset"
+          >
+            <FileText className="w-3.5 h-3.5 text-emerald-300" />
+            <span>PDF Stok</span>
           </button>
 
           <button

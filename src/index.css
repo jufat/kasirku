@@ -49,13 +49,14 @@ select,
     margin: 0 !important;
     padding: 0 !important;
   }
-  body * {
+  body:not(.printing-a4-report) * {
     visibility: hidden;
   }
-  #printable-receipt, #printable-receipt * {
+  body:not(.printing-a4-report) #printable-receipt,
+  body:not(.printing-a4-report) #printable-receipt * {
     visibility: visible;
   }
-  #printable-receipt {
+  body:not(.printing-a4-report) #printable-receipt {
     position: absolute;
     left: 0;
     top: 0;
@@ -68,8 +69,59 @@ select,
     box-shadow: none !important;
     border: none !important;
   }
-  @page {
-    margin: 0;
-    size: auto;
+
+  /* Full Multi-Page A4 Report Printing */
+  body.printing-a4-report,
+  html:has(body.printing-a4-report) {
+    height: auto !important;
+    overflow: visible !important;
+  }
+  body.printing-a4-report #app-shell {
+    display: none !important;
+  }
+  body.printing-a4-report #printable-report {
+    display: block !important;
+    position: static !important;
+    width: 100% !important;
+    overflow: visible !important;
+    background: #fff !important;
+    color: #0f172a !important;
+    page: reportA4Portrait;
+  }
+  body.printing-a4-report #printable-report[data-orientation="landscape"] {
+    page: reportA4Landscape;
+  }
+  body.printing-a4-report #printable-report table {
+    page-break-inside: auto;
+  }
+  body.printing-a4-report #printable-report tr {
+    page-break-inside: avoid;
+    page-break-after: auto;
+  }
+  body.printing-a4-report #printable-report thead {
+    display: table-header-group;
+  }
+  body.printing-a4-report .report-section-block {
+    break-inside: auto;
+  }
+  body.printing-a4-report .report-section-header {
+    break-inside: avoid;
+    break-after: avoid;
   }
 }
+
+@page {
+  margin: 0;
+  size: auto;
+}
+
+@page reportA4Portrait {
+  size: A4 portrait;
+  margin: 10mm;
+}
+
+@page reportA4Landscape {
+  size: A4 landscape;
+  margin: 10mm;
+}
+

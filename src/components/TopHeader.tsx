@@ -10,7 +10,7 @@ import {
   PanelBottomOpen,
   ShoppingCart,
   Users,
-  Zap,
+  FileText,
 } from 'lucide-react';
 import { usePOS } from '../context/POSContext';
 import {
@@ -43,13 +43,8 @@ export const TopHeader: React.FC = () => {
     ppobTransactions,
     services,
     printOrders,
-    setIsAutoCaptureModalOpen,
-    isGmailConnected,
-    webhookChannelInfo,
-    pendingAutoCaptureCount,
+    openReportCenter,
   } = usePOS();
-
-  const isAutoCaptureLive = isGmailConnected || Boolean(webhookChannelInfo?.connected);
 
   const [clockData, setClockData] = useState<{
     time: string;
@@ -103,6 +98,8 @@ export const TopHeader: React.FC = () => {
         return { title: 'Service Handphone', sub: 'Antrean, Pengerjaan & Pengambilan Unit' };
       case 'percetakan':
         return { title: 'Percetakan & Copy', sub: 'Print, Fotokopi, Foto, Banner & Jilid' };
+      case 'gadai':
+        return { title: 'Gadai Barang & Jaminan', sub: 'Pinjaman Bebas Nominal, Jasa & Tebusan' };
       case 'dashboard':
         return { title: 'Dashboard & Analitik', sub: 'Omset, Pelanggan, Grafik & Rekonsiliasi' };
       case 'kas_harian':
@@ -347,31 +344,15 @@ export const TopHeader: React.FC = () => {
             </span>
           </button>
 
-          {/* Auto-Capture Button (SeaBank / QRIS / E-Wallet / PPOB) */}
+          {/* Laporan PDF & Cetak Semua Button */}
           <button
             type="button"
-            onClick={() => setIsAutoCaptureModalOpen(true)}
-            className={`min-h-[38px] sm:min-h-[40px] flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-bold transition cursor-pointer active:scale-95 whitespace-nowrap shrink-0 ${
-              isAutoCaptureLive
-                ? 'bg-emerald-50 hover:bg-emerald-100 border-emerald-300 text-emerald-900'
-                : 'bg-slate-50 hover:bg-teal-50 border-slate-200 text-slate-700 hover:border-teal-300'
-            }`}
-            title="Catat Otomatis SeaBank, Tarik Tunai QRIS, E-Wallet & PPOB"
+            onClick={() => openReportCenter()}
+            className="min-h-[38px] sm:min-h-[40px] flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-slate-200 hover:border-teal-300 bg-slate-50 hover:bg-teal-50 text-slate-700 hover:text-teal-900 text-xs font-bold transition cursor-pointer active:scale-95 whitespace-nowrap shrink-0"
+            title="Laporan PDF & Cetak Semua Divisi"
           >
-            <Zap
-              className={`w-4 h-4 shrink-0 ${
-                isAutoCaptureLive ? 'text-emerald-600' : 'text-teal-600'
-              }`}
-            />
-            <span className="hidden xl:inline">Otomatis</span>
-            {isAutoCaptureLive && (
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
-            )}
-            {pendingAutoCaptureCount > 0 && (
-              <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 text-[10px] font-black font-mono tabular-nums rounded bg-amber-400 text-slate-950">
-                {pendingAutoCaptureCount}
-              </span>
-            )}
+            <FileText className="w-4 h-4 text-teal-700 shrink-0" />
+            <span className="hidden xl:inline">Laporan</span>
           </button>
 
           {/* Mobile Toggle Bottom Nav */}

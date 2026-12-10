@@ -275,6 +275,8 @@ export type CashMutationCategory =
   | 'pulsa_ppob'
   | 'service_hp'
   | 'percetakan'
+  | 'gadai_cair'
+  | 'gadai_tebus'
   | 'operasional_keluar'
   | 'belanja_stok'
   | 'piutang_masuk'
@@ -530,6 +532,75 @@ export interface AutoCaptureCapturedRecord {
     note: string;
   };
 }
+
+export type ReportSectionId =
+  | 'ringkasan'
+  | 'kasir'
+  | 'atm_mini'
+  | 'ppob'
+  | 'service'
+  | 'percetakan'
+  | 'gadai'
+  | 'kas_harian'
+  | 'stok'
+  | 'hutang_retur'
+  | 'shift';
+
+export type ReportPeriodPreset =
+  | 'hari_ini'
+  | 'mingguan'
+  | 'bulanan'
+  | 'tahunan'
+  | 'semua'
+  | 'kustom';
+
+export type ReportPaperOrientation = 'portrait' | 'landscape';
+
+export type PawnStatus = 'aktif' | 'diperpanjang' | 'lunas' | 'gagal_tebus';
+
+export type PawnFundingChannel = 'tunai' | 'transfer' | 'tanpa_mutasi';
+
+export interface PawnPaymentEntry {
+  id: string;
+  date: string;
+  timestamp: string;
+  type: 'cicilan' | 'tebus_lunas' | 'perpanjang' | 'penyesuaian';
+  principalPaid: number;
+  feePaid: number;
+  discountAmount?: number;
+  totalPaid: number;
+  channel: PawnFundingChannel;
+  recordedBy: string;
+  note?: string;
+}
+
+export interface PawnRecord {
+  id: string;
+  pawnCode: string;
+  date: string;
+  dueDate: string;
+  customerName: string;
+  customerPhone: string;
+  customerIdNumber?: string;
+  itemName: string;
+  itemCategory: string;
+  itemSpecOrImei?: string;
+  itemConditionNote?: string;
+  estimatedValue: number;
+  loanAmount: number;
+  serviceFee: number;
+  totalRepayable: number;
+  paidAmount: number;
+  remainingAmount: number;
+  discount?: number;
+  disbursementChannel: PawnFundingChannel;
+  status: PawnStatus;
+  paymentHistory: PawnPaymentEntry[];
+  recordedBy: string;
+  note?: string;
+}
+
+
 
 
 

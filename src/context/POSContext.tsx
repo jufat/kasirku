@@ -31,6 +31,11 @@ import {
   AutoCaptureSettings,
   AutoCaptureCapturedRecord,
   ConnectedGmailAccountInfo,
+  ReportSectionId,
+  PawnRecord,
+  PawnFundingChannel,
+  PawnPaymentEntry,
+  PawnStatus,
 } from '../types/pos';
 import * as XLSX from 'xlsx';
 import {
@@ -315,6 +320,50 @@ interface POSContextType {
   updateReturnStatus: (id: string, newStatus: ReturnRecord['status']) => void;
   addReturnRecord: (ret: Omit<ReturnRecord, 'id' | 'returNo' | 'date'>) => void;
 
+  // Gadai Barang (Pawn / Collateral Loan — bebas nominal tanpa batas)
+  pawns: PawnRecord[];
+  addPawnRecord: (input: {
+    pawnCode?: string;
+    date?: string;
+    dueDate: string;
+    customerName: string;
+    customerPhone?: string;
+    customerIdNumber?: string;
+    itemName: string;
+    itemCategory: string;
+    itemSpecOrImei?: string;
+    itemConditionNote?: string;
+    estimatedValue?: number;
+    loanAmount: number;
+    serviceFee: number;
+    initialPaid?: number;
+    disbursementChannel: PawnFundingChannel;
+    note?: string;
+  }) => PawnRecord;
+  payPawnRecord: (
+    pawnId: string,
+    options: {
+      payAmount: number;
+      extraFeeAmount?: number;
+      discountAmount?: number;
+      channel: PawnFundingChannel;
+      mode: 'cicilan' | 'tebus_lunas';
+      note?: string;
+    }
+  ) => void;
+  extendPawnRecord: (
+    pawnId: string,
+    options: {
+      newDueDate: string;
+      extensionFee: number;
+      payFeeNow: boolean;
+      channel: PawnFundingChannel;
+      note?: string;
+    }
+  ) => void;
+  updatePawnRecord: (pawnId: string, patch: Partial<PawnRecord>) => void;
+  deletePawnRecord: (pawnId: string) => void;
+
   // Product Catalog Management
   addProduct: (
     newProd: Omit<Product, 'id'>,
@@ -362,6 +411,7 @@ interface POSContextType {
     | AtmMiniTransaction
     | PPOBTransaction
     | PrintOrder
+    | PawnRecord
     | null;
   isReceiptModalOpen: boolean;
   openReceipt: (
@@ -372,6 +422,7 @@ interface POSContextType {
       | AtmMiniTransaction
       | PPOBTransaction
       | PrintOrder
+      | PawnRecord
   ) => void;
   closeReceipt: () => void;
   isShiftModalOpen: boolean;
@@ -471,6 +522,12 @@ interface POSContextType {
   ) => boolean;
   ignoreAutoCaptureRecord: (recordId: string) => void;
   clearAutoCaptureRecords: () => void;
+
+  // Unified PDF & A4 Report Center
+  isReportModalOpen: boolean;
+  setIsReportModalOpen: (open: boolean) => void;
+  reportInitialSections: ReportSectionId[] | null;
+  openReportCenter: (sections?: ReportSectionId[]) => void;
 }
 
 const POSContext = createContext<POSContextType | undefined>(undefined);
@@ -640,6 +697,15 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return saved ? JSON.parse(saved) : INITIAL_RETURNS;
   });
 
+  const [pawns, setPawns] = useState<PawnRecord[]>(() => {
+    try {
+      const saved = localStorage.getItem('jufat_pawns');
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+
   const [cashierProfiles, setCashierProfiles] = useState<Record<CashierSlot, CashierProfile>>(() => {
     try {
       const saved = localStorage.getItem('jufat_cashier_profiles');
@@ -749,6 +815,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     | AtmMiniTransaction
     | PPOBTransaction
     | PrintOrder
+    | PawnRecord
     | null
   >(null);
   const [isReceiptModalOpen, setIsReceiptModalOpen] = useState(false);
@@ -865,6 +932,14 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [returns]);
 
   useEffect(() => {
+    try {
+      localStorage.setItem('jufat_pawns', JSON.stringify(pawns));
+    } catch (e) {
+      console.error(e);
+    }
+  }, [pawns]);
+
+  useEffect(() => {
     localStorage.setItem('jufat_shift', JSON.stringify(shift));
   }, [shift]);
 
@@ -922,6 +997,8 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     lastPushAt?: string | null;
   } | null>(null);
   const [latestWebhookSecretOnce, setLatestWebhookSecretOnce] = useState<string | null>(null);
+  const [isReportModalOpen, setIsReportModalOpen] = useState(false);
+  const [reportInitialSections, setReportInitialSections] = useState<ReportSectionId[] | null>(null);
 
   useEffect(() => {
     try {
@@ -3189,6 +3266,341 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setReturns((prev) => [newRecord, ...prev]);
   };
 
+  // Gadai Barang (Pawn / Collateral Loan — tanpa batas nominal)
+  const addPawnRecord = (input: {
+    pawnCode?: string;
+    date?: string;
+    dueDate: string;
+    customerName: string;
+    customerPhone?: string;
+    customerIdNumber?: string;
+    itemName: string;
+    itemCategory: string;
+    itemSpecOrImei?: string;
+    itemConditionNote?: string;
+    estimatedValue?: number;
+    loanAmount: number;
+    serviceFee: number;
+    initialPaid?: number;
+    disbursementChannel: PawnFundingChannel;
+    note?: string;
+  }): PawnRecord => {
+    const now = new Date();
+    const nowTime = now.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
+    const todayStr = now.toISOString().slice(0, 10);
+    const safeEstimate = Number.isFinite(input.estimatedValue) ? Math.max(0, input.estimatedValue || 0) : 0;
+    const safeLoan = Number.isFinite(input.loanAmount) ? Math.max(0, input.loanAmount) : 0;
+    const safeFee = Number.isFinite(input.serviceFee) ? Math.max(0, input.serviceFee) : 0;
+    const safeInitialPaid = Number.isFinite(input.initialPaid) ? Math.max(0, input.initialPaid || 0) : 0;
+    const totalRepayable = safeLoan + safeFee;
+    const remainingAmount = Math.max(0, totalRepayable - safeInitialPaid);
+    const code =
+      input.pawnCode?.trim() ||
+      `GD-${todayStr.replace(/-/g, '').slice(2)}-${Date.now().toString().slice(-4)}`;
+
+    const initialHistory: PawnPaymentEntry[] =
+      safeInitialPaid > 0
+        ? [
+            {
+              id: `pw-pay-${Date.now()}`,
+              date: input.date || todayStr,
+              timestamp: nowTime,
+              type: remainingAmount === 0 ? 'tebus_lunas' : 'cicilan',
+              principalPaid: safeInitialPaid,
+              feePaid: 0,
+              totalPaid: safeInitialPaid,
+              channel: input.disbursementChannel,
+              recordedBy: shift.cashierName,
+              note: 'Pembayaran awal saat pencairan gadai',
+            },
+          ]
+        : [];
+
+    const newPawn: PawnRecord = {
+      id: `pawn-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,
+      pawnCode: code,
+      date: input.date || todayStr,
+      dueDate: input.dueDate || new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10),
+      customerName: input.customerName.trim() || 'Nasabah Umum',
+      customerPhone: input.customerPhone?.trim() || '-',
+      customerIdNumber: input.customerIdNumber?.trim() || undefined,
+      itemName: input.itemName.trim(),
+      itemCategory: input.itemCategory.trim() || 'HP / Gadget',
+      itemSpecOrImei: input.itemSpecOrImei?.trim() || undefined,
+      itemConditionNote: input.itemConditionNote?.trim() || undefined,
+      estimatedValue: safeEstimate,
+      loanAmount: safeLoan,
+      serviceFee: safeFee,
+      totalRepayable,
+      paidAmount: safeInitialPaid,
+      remainingAmount,
+      disbursementChannel: input.disbursementChannel,
+      status: remainingAmount === 0 && totalRepayable > 0 ? 'lunas' : 'aktif',
+      paymentHistory: initialHistory,
+      recordedBy: shift.cashierName,
+      note: input.note?.trim() || undefined,
+    };
+
+    setPawns((prev) => [newPawn, ...prev]);
+
+    if (safeLoan > 0 && input.disbursementChannel !== 'tanpa_mutasi') {
+      if (input.disbursementChannel === 'tunai') {
+        const mut: CashMutation = {
+          id: `mut-${Date.now()}-gd`,
+          timestamp: nowTime,
+          type: 'keluar',
+          category: 'gadai_cair',
+          description: `Pencairan Gadai [${code}] ${newPawn.customerName} · ${newPawn.itemName} (Pinjaman Rp ${safeLoan.toLocaleString('id-ID')})`,
+          amount: safeLoan,
+          paymentMethod: 'tunai',
+          runningCashBalance: drawerCashBalance - safeLoan,
+          recordedBy: shift.cashierName,
+        };
+        setMutations((prev) => [mut, ...prev]);
+      } else if (input.disbursementChannel === 'transfer') {
+        setDigitalBalance((prev) => prev - safeLoan);
+        const mut: CashMutation = {
+          id: `mut-${Date.now()}-gd`,
+          timestamp: nowTime,
+          type: 'keluar',
+          category: 'gadai_cair',
+          description: `Transfer Pencairan Gadai [${code}] ${newPawn.customerName} · ${newPawn.itemName} (Rp ${safeLoan.toLocaleString('id-ID')})`,
+          amount: safeLoan,
+          paymentMethod: 'non_tunai',
+          runningCashBalance: drawerCashBalance,
+          recordedBy: shift.cashierName,
+        };
+        setMutations((prev) => [mut, ...prev]);
+      }
+    }
+
+    return newPawn;
+  };
+
+  const payPawnRecord = (
+    pawnId: string,
+    options: {
+      payAmount: number;
+      extraFeeAmount?: number;
+      discountAmount?: number;
+      channel: PawnFundingChannel;
+      mode: 'cicilan' | 'tebus_lunas';
+      note?: string;
+    }
+  ) => {
+    const now = new Date();
+    const nowTime = now.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
+    const todayStr = now.toISOString().slice(0, 10);
+    const safePay = Number.isFinite(options.payAmount) ? Math.max(0, options.payAmount) : 0;
+    const safeExtraFee = Number.isFinite(options.extraFeeAmount)
+      ? Math.max(0, options.extraFeeAmount || 0)
+      : 0;
+    const safeDiscount = Number.isFinite(options.discountAmount)
+      ? Math.max(0, options.discountAmount || 0)
+      : 0;
+
+    const target = pawns.find((p) => p.id === pawnId);
+    if (!target) return;
+
+    setPawns((prev) =>
+      prev.map((p) => {
+        if (p.id !== pawnId) return p;
+        const nextServiceFee = p.serviceFee + safeExtraFee;
+        const nextTotalRepayable = p.loanAmount + nextServiceFee;
+        const nextDiscount = (p.discount || 0) + safeDiscount;
+        const nextPaid = p.paidAmount + safePay;
+        const nextRemaining = Math.max(0, nextTotalRepayable - nextDiscount - nextPaid);
+        const nextStatus: PawnStatus =
+          nextRemaining === 0 || options.mode === 'tebus_lunas'
+            ? nextRemaining === 0
+              ? 'lunas'
+              : p.status === 'lunas'
+              ? 'lunas'
+              : p.status
+            : p.status === 'lunas'
+            ? 'lunas'
+            : p.status;
+
+        const entry: PawnPaymentEntry = {
+          id: `pw-pay-${Date.now()}-${Math.floor(10 + Math.random() * 89)}`,
+          date: todayStr,
+          timestamp: nowTime,
+          type: nextRemaining === 0 ? 'tebus_lunas' : 'cicilan',
+          principalPaid: safePay,
+          feePaid: safeExtraFee,
+          discountAmount: safeDiscount > 0 ? safeDiscount : undefined,
+          totalPaid: safePay,
+          channel: options.channel,
+          recordedBy: shift.cashierName,
+          note: options.note?.trim() || (nextRemaining === 0 ? 'Pelunasan / Tebus Barang Gadai' : 'Cicilan Gadai'),
+        };
+
+        return {
+          ...p,
+          serviceFee: nextServiceFee,
+          totalRepayable: nextTotalRepayable,
+          discount: nextDiscount > 0 ? nextDiscount : undefined,
+          paidAmount: nextPaid,
+          remainingAmount: nextRemaining,
+          status: nextStatus,
+          paymentHistory: [entry, ...(p.paymentHistory || [])],
+        };
+      })
+    );
+
+    if (safePay > 0 && options.channel !== 'tanpa_mutasi') {
+      const labelMode = options.mode === 'tebus_lunas' ? 'Tebus Gadai' : 'Cicilan Gadai';
+      if (options.channel === 'tunai') {
+        const mut: CashMutation = {
+          id: `mut-${Date.now()}-gdin`,
+          timestamp: nowTime,
+          type: 'masuk',
+          category: 'gadai_tebus',
+          description: `${labelMode} [${target.pawnCode}] ${target.customerName} · ${target.itemName}`,
+          amount: safePay,
+          paymentMethod: 'tunai',
+          runningCashBalance: drawerCashBalance + safePay,
+          recordedBy: shift.cashierName,
+        };
+        setMutations((prev) => [mut, ...prev]);
+      } else if (options.channel === 'transfer') {
+        setDigitalBalance((prev) => prev + safePay);
+        const mut: CashMutation = {
+          id: `mut-${Date.now()}-gdin`,
+          timestamp: nowTime,
+          type: 'masuk',
+          category: 'gadai_tebus',
+          description: `Transfer ${labelMode} [${target.pawnCode}] ${target.customerName} · ${target.itemName}`,
+          amount: safePay,
+          paymentMethod: 'non_tunai',
+          runningCashBalance: drawerCashBalance,
+          recordedBy: shift.cashierName,
+        };
+        setMutations((prev) => [mut, ...prev]);
+      }
+    }
+  };
+
+  const extendPawnRecord = (
+    pawnId: string,
+    options: {
+      newDueDate: string;
+      extensionFee: number;
+      payFeeNow: boolean;
+      channel: PawnFundingChannel;
+      note?: string;
+    }
+  ) => {
+    const now = new Date();
+    const nowTime = now.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
+    const todayStr = now.toISOString().slice(0, 10);
+    const safeExtFee = Number.isFinite(options.extensionFee) ? Math.max(0, options.extensionFee) : 0;
+
+    const target = pawns.find((p) => p.id === pawnId);
+    if (!target) return;
+
+    setPawns((prev) =>
+      prev.map((p) => {
+        if (p.id !== pawnId) return p;
+        const nextServiceFee = p.serviceFee + safeExtFee;
+        const nextTotalRepayable = p.loanAmount + nextServiceFee;
+        const feePaidNow = options.payFeeNow ? safeExtFee : 0;
+        const nextPaid = p.paidAmount + feePaidNow;
+        const nextRemaining = Math.max(0, nextTotalRepayable - (p.discount || 0) - nextPaid);
+
+        const entry: PawnPaymentEntry = {
+          id: `pw-ext-${Date.now()}-${Math.floor(10 + Math.random() * 89)}`,
+          date: todayStr,
+          timestamp: nowTime,
+          type: 'perpanjang',
+          principalPaid: 0,
+          feePaid: safeExtFee,
+          totalPaid: feePaidNow,
+          channel: options.channel,
+          recordedBy: shift.cashierName,
+          note:
+            options.note?.trim() ||
+            `Perpanjang jatuh tempo ke ${options.newDueDate}${options.payFeeNow ? ' (Jasa dibayar)' : ' (Masuk tagihan)'}`,
+        };
+
+        return {
+          ...p,
+          dueDate: options.newDueDate || p.dueDate,
+          serviceFee: nextServiceFee,
+          totalRepayable: nextTotalRepayable,
+          paidAmount: nextPaid,
+          remainingAmount: nextRemaining,
+          status: p.status === 'lunas' ? 'lunas' : 'diperpanjang',
+          paymentHistory: [entry, ...(p.paymentHistory || [])],
+        };
+      })
+    );
+
+    if (options.payFeeNow && safeExtFee > 0 && options.channel !== 'tanpa_mutasi') {
+      if (options.channel === 'tunai') {
+        const mut: CashMutation = {
+          id: `mut-${Date.now()}-gdext`,
+          timestamp: nowTime,
+          type: 'masuk',
+          category: 'gadai_tebus',
+          description: `Jasa Perpanjang Gadai [${target.pawnCode}] ${target.customerName} (JT baru: ${options.newDueDate})`,
+          amount: safeExtFee,
+          paymentMethod: 'tunai',
+          runningCashBalance: drawerCashBalance + safeExtFee,
+          recordedBy: shift.cashierName,
+        };
+        setMutations((prev) => [mut, ...prev]);
+      } else if (options.channel === 'transfer') {
+        setDigitalBalance((prev) => prev + safeExtFee);
+        const mut: CashMutation = {
+          id: `mut-${Date.now()}-gdext`,
+          timestamp: nowTime,
+          type: 'masuk',
+          category: 'gadai_tebus',
+          description: `Transfer Jasa Perpanjang Gadai [${target.pawnCode}] ${target.customerName}`,
+          amount: safeExtFee,
+          paymentMethod: 'non_tunai',
+          runningCashBalance: drawerCashBalance,
+          recordedBy: shift.cashierName,
+        };
+        setMutations((prev) => [mut, ...prev]);
+      }
+    }
+  };
+
+  const updatePawnRecord = (pawnId: string, patch: Partial<PawnRecord>) => {
+    setPawns((prev) =>
+      prev.map((p) => {
+        if (p.id !== pawnId) return p;
+        const merged = { ...p, ...patch };
+        const loan = Number.isFinite(merged.loanAmount) ? Math.max(0, merged.loanAmount) : 0;
+        const fee = Number.isFinite(merged.serviceFee) ? Math.max(0, merged.serviceFee) : 0;
+        const paid = Number.isFinite(merged.paidAmount) ? Math.max(0, merged.paidAmount) : 0;
+        const disc = Number.isFinite(merged.discount) ? Math.max(0, merged.discount || 0) : 0;
+        const totalRepayable =
+          patch.totalRepayable !== undefined && Number.isFinite(patch.totalRepayable)
+            ? Math.max(0, patch.totalRepayable)
+            : loan + fee;
+        const remainingAmount =
+          patch.remainingAmount !== undefined && Number.isFinite(patch.remainingAmount)
+            ? Math.max(0, patch.remainingAmount)
+            : Math.max(0, totalRepayable - disc - paid);
+        return {
+          ...merged,
+          loanAmount: loan,
+          serviceFee: fee,
+          paidAmount: paid,
+          totalRepayable,
+          remainingAmount,
+        };
+      })
+    );
+  };
+
+  const deletePawnRecord = (pawnId: string) => {
+    setPawns((prev) => prev.filter((p) => p.id !== pawnId));
+  };
+
   const syncProductInCart = (updatedProd: Product) => {
     setCart((prev) =>
       prev.map((item) => {
@@ -3628,6 +4040,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       | AtmMiniTransaction
       | PPOBTransaction
       | PrintOrder
+      | PawnRecord
   ) => {
     setReceiptData(data);
     setIsReceiptModalOpen(true);
@@ -3847,6 +4260,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setServices([]);
     setDebts([]);
     setReturns([]);
+    setPawns([]);
 
     // 2. Buat mutasi modal kas awal yang bersih
     const nowTime = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
@@ -3890,6 +4304,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       localStorage.setItem('jufat_print_orders', JSON.stringify([]));
       localStorage.setItem('jufat_debts', JSON.stringify([]));
       localStorage.setItem('jufat_returns', JSON.stringify([]));
+      localStorage.setItem('jufat_pawns', JSON.stringify([]));
       localStorage.setItem('jufat_mutations', JSON.stringify([cleanMutation]));
       setPrintOrders([]);
       if (option === 'clear_all') {
@@ -3917,6 +4332,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setMutations(INITIAL_MUTATIONS);
     setDebts(INITIAL_DEBTS);
     setReturns(INITIAL_RETURNS);
+    setPawns([]);
     setShift(INITIAL_SHIFT);
     setStoreProfile((prev) => {
       const updated: StoreProfile = { ...prev, isDemoMode: true };
@@ -3945,6 +4361,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       mutations,
       debts,
       returns,
+      pawns,
       shift,
     };
     const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
@@ -3976,6 +4393,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (data.mutations) setMutations(data.mutations);
       if (data.debts) setDebts(data.debts);
       if (data.returns) setReturns(data.returns);
+      if (data.pawns) setPawns(data.pawns);
       if (data.shift) setShift(data.shift);
       return true;
     } catch {
@@ -4000,6 +4418,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setMutations(INITIAL_MUTATIONS);
     setDebts(INITIAL_DEBTS);
     setReturns(INITIAL_RETURNS);
+    setPawns([]);
     setShift(INITIAL_SHIFT);
     setStoreProfile(INITIAL_STORE_PROFILE);
   };
@@ -4024,6 +4443,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       mutations,
       debts,
       returns,
+      pawns,
       shift,
     };
   };
@@ -4090,6 +4510,10 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (data.returns) {
         setReturns(data.returns);
         localStorage.setItem('jufat_returns', JSON.stringify(data.returns));
+      }
+      if (data.pawns) {
+        setPawns(data.pawns);
+        localStorage.setItem('jufat_pawns', JSON.stringify(data.pawns));
       }
       if (data.shift) {
         setShift(data.shift);
@@ -4250,7 +4674,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       pushDataToCloud(syncCode).catch(() => {});
     }, 30000);
     return () => clearInterval(interval);
-  }, [isAutoSyncEnabled, syncCode, products, transactions, mutations, debts, services]);
+  }, [isAutoSyncEnabled, syncCode, products, transactions, mutations, debts, services, pawns]);
 
   // =========================================================================
   // AUTOMATIC TRANSACTION CAPTURE ENGINE (Gmail + HP Notification Webhook)
@@ -4778,6 +5202,11 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setAutoCaptureRecords([]);
   };
 
+  const openReportCenter = useCallback((sections?: ReportSectionId[]) => {
+    setReportInitialSections(sections && sections.length > 0 ? sections : null);
+    setIsReportModalOpen(true);
+  }, []);
+
   const pendingAutoCaptureCount = autoCaptureRecords.filter(
     (r) => r.status === 'pending_review'
   ).length;
@@ -4870,6 +5299,12 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         returns,
         updateReturnStatus,
         addReturnRecord,
+        pawns,
+        addPawnRecord,
+        payPawnRecord,
+        extendPawnRecord,
+        updatePawnRecord,
+        deletePawnRecord,
         addProduct,
         updateProduct,
         deleteProduct,
@@ -4941,6 +5376,10 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         confirmPendingAutoCapture,
         ignoreAutoCaptureRecord,
         clearAutoCaptureRecords,
+        isReportModalOpen,
+        setIsReportModalOpen,
+        reportInitialSections,
+        openReportCenter,
       }}
     >
       {children}

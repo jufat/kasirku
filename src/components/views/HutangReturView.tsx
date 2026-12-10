@@ -8,6 +8,7 @@ import {
   Crown,
   Percent,
   X,
+  FileText,
 } from 'lucide-react';
 import { usePOS } from '../../context/POSContext';
 import { DebtRecord } from '../../types/pos';
@@ -21,6 +22,7 @@ export const HutangReturView: React.FC = () => {
     updateReturnStatus,
     addReturnRecord,
     shift,
+    openReportCenter,
   } = usePOS();
 
   const isOwner = shift.cashierSlot === 'owner' || shift.role === 'owner';
@@ -211,6 +213,15 @@ export const HutangReturView: React.FC = () => {
             </span>
           </button>
         </div>
+
+        <button
+          type="button"
+          onClick={() => openReportCenter(['ringkasan', 'hutang_retur'])}
+          className="px-3 py-2 min-h-[38px] rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0"
+        >
+          <FileText className="w-3.5 h-3.5 text-emerald-300" />
+          <span>Laporan PDF</span>
+        </button>
       </div>
 
       {activeSubTab === 'hutang' ? (

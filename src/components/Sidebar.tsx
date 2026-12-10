@@ -17,6 +17,8 @@ import {
   RefreshCw,
   Printer,
   Sun,
+  FileText,
+  Landmark,
 } from 'lucide-react';
 import { usePOS } from '../context/POSContext';
 
@@ -36,11 +38,16 @@ export const Sidebar: React.FC = () => {
     setIsSyncModalOpen,
     isSyncing,
     printOrders,
+    pawns,
+    openReportCenter,
   } = usePOS();
 
   const lowStockCount = products.filter((p) => p.stock <= p.minStock).length;
   const activePrintOrdersCount = printOrders.filter(
     (o) => o.status === 'antrean' || o.status === 'proses'
+  ).length;
+  const activePawnsCount = pawns.filter(
+    (p) => p.status === 'aktif' || p.status === 'diperpanjang'
   ).length;
 
   const operationalNav = [
@@ -77,6 +84,14 @@ export const Sidebar: React.FC = () => {
       badge: activePrintOrdersCount > 0 ? `${activePrintOrdersCount}` : undefined,
       badgeColor: 'bg-indigo-200 text-indigo-950 font-extrabold',
     },
+    {
+      id: 'gadai',
+      name: 'Gadai Barang',
+      icon: Landmark,
+      sublabel: 'Pinjaman, Jasa & Tebus',
+      badge: activePawnsCount > 0 ? `${activePawnsCount}` : undefined,
+      badgeColor: 'bg-amber-300 text-amber-950 font-extrabold',
+    },
   ];
 
   const managementNav = [
@@ -89,7 +104,7 @@ export const Sidebar: React.FC = () => {
       id: 'kas_harian',
       name: 'Kas Harian & Mutasi',
       icon: Wallet,
-      sublabel: 'Buku Arus Kas',
+      sublabel: 'Saldo Laci & Catat Kas',
     },
     {
       id: 'stok',
@@ -331,6 +346,28 @@ export const Sidebar: React.FC = () => {
                 ? 'Terhubung dengan perangkat lain.'
                 : 'Hubungkan HP kasir & PC via kode.'}
             </p>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              openReportCenter();
+              setIsMobileSidebarOpen(false);
+            }}
+            className="w-full min-h-[44px] mt-2 p-3 rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 transition text-left cursor-pointer flex items-center justify-between gap-2"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <FileText className="w-4 h-4 text-amber-300 shrink-0" />
+              <div className="min-w-0">
+                <div className="text-xs font-bold text-white leading-tight truncate">
+                  Laporan PDF &amp; Cetak
+                </div>
+                <div className="text-[10.5px] text-teal-100/90 truncate">
+                  Semua divisi, stok &amp; kas
+                </div>
+              </div>
+            </div>
+            <ChevronRight className="w-4 h-4 text-teal-200 shrink-0" />
           </button>
         </div>
       </div>

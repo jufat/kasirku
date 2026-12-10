@@ -125,21 +125,23 @@ export const CustomerNameLookupInput: React.FC<CustomerNameLookupInputProps> = (
 
       {isOpen && suggestions.length > 0 && (
         <div
-          className={`absolute top-full mt-1 z-40 w-full min-w-[260px] sm:min-w-[310px] bg-white border border-slate-200 rounded-xl shadow-xl overflow-hidden ${
+          className={`absolute top-full mt-1 z-40 w-full min-w-[240px] max-w-[calc(100vw-2.5rem)] bg-white border border-slate-200 rounded-xl shadow-lg overflow-hidden ${
             alignDropdown === 'right' ? 'right-0' : 'left-0'
           }`}
         >
-          <div className="px-2.5 py-1.5 bg-slate-50 border-b border-slate-100 flex items-center justify-between gap-2 text-[10.5px] font-bold text-slate-600">
-            <span className="flex items-center gap-1">
+          <div className="px-3 py-1.5 bg-slate-50 border-b border-slate-100 flex items-center justify-between gap-2 text-[10.5px] font-semibold text-slate-600">
+            <span className="flex items-center gap-1.5 min-w-0 truncate">
               <History className="w-3 h-3 text-teal-600 shrink-0" />
-              <span>Riwayat Pelanggan ({suggestions.length})</span>
+              <span className="truncate">Riwayat ({suggestions.length})</span>
             </span>
-            <span className="text-[10px] font-normal text-slate-400">Ketuk untuk isi nomor</span>
+            <span className="text-[10px] font-normal text-slate-400 whitespace-nowrap shrink-0">
+              Ketuk untuk isi
+            </span>
           </div>
 
           <div className="max-h-56 overflow-y-auto divide-y divide-slate-100">
             {suggestions.map((entry, idx) => {
-              const { bg, Icon } = getKindBadgeStyle(entry.kind);
+              const { Icon } = getKindBadgeStyle(entry.kind);
               const isHighlighted = idx === highlightedIdx;
               return (
                 <button
@@ -149,28 +151,29 @@ export const CustomerNameLookupInput: React.FC<CustomerNameLookupInputProps> = (
                     e.preventDefault();
                     handleSelect(entry);
                   }}
-                  className={`w-full text-left px-2.5 py-2 transition cursor-pointer flex items-center justify-between gap-2 ${
+                  className={`w-full text-left px-3 py-2 transition cursor-pointer flex items-center justify-between gap-2.5 ${
                     isHighlighted ? 'bg-teal-50/90' : 'bg-white hover:bg-slate-50'
                   }`}
                 >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      <span className="text-xs font-extrabold text-slate-900 truncate">
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <Icon className="w-3 h-3 text-teal-600 shrink-0" />
+                      <span className="text-xs font-bold text-slate-900 truncate">
                         {entry.customerName}
                       </span>
-                      <span
-                        className={`inline-flex items-center gap-1 px-1.5 py-0.2 text-[9.5px] font-bold rounded border whitespace-nowrap ${bg}`}
-                      >
-                        <Icon className="w-2.5 h-2.5 shrink-0" />
-                        <span>{entry.channelTag}</span>
+                    </div>
+                    <div className="flex items-center gap-1.5 text-[11px] text-slate-500 min-w-0">
+                      <span className="font-mono font-semibold text-teal-800 truncate tabular-nums">
+                        {entry.displayTarget}
+                      </span>
+                      <span aria-hidden="true" className="text-slate-300 shrink-0">·</span>
+                      <span className="text-[10px] font-medium text-slate-500 truncate shrink-0">
+                        {entry.provider || entry.channelTag}
                       </span>
                     </div>
-                    <div className="text-[11px] font-mono font-bold text-teal-800 truncate mt-0.5 tabular-nums">
-                      {entry.displayTarget}
-                    </div>
                   </div>
-                  <span className="text-[10px] font-semibold text-teal-700 bg-teal-50 border border-teal-200 px-1.5 py-0.5 rounded shrink-0">
-                    Isi
+                  <span className="text-[10.5px] font-bold text-teal-700 whitespace-nowrap shrink-0">
+                    Pilih
                   </span>
                 </button>
               );

@@ -21,6 +21,7 @@ import {
   AtmMiniTransaction,
   PPOBTransaction,
   PrintOrder,
+  PawnRecord,
 } from '../../types/pos';
 import {
   isWebBluetoothSupported,
@@ -85,6 +86,7 @@ export const ThermalReceiptModal: React.FC = () => {
   const isService = 'deviceModel' in receiptData && 'problemDescription' in receiptData;
   const isAtmMini = 'terminalId' in receiptData && 'traceNo' in receiptData;
   const isPPOB = 'packageName' in receiptData && 'targetNumber' in receiptData;
+  const isPawn = 'pawnCode' in receiptData && 'loanAmount' in receiptData;
 
   const posTx = isPOS ? (receiptData as POSTransaction) : null;
   const printTx = isPrintOrder ? (receiptData as PrintOrder) : null;
@@ -92,6 +94,7 @@ export const ThermalReceiptModal: React.FC = () => {
   const srvTx = isService ? (receiptData as ServiceTicket) : null;
   const atmTx = isAtmMini ? (receiptData as AtmMiniTransaction) : null;
   const ppobTx = isPPOB ? (receiptData as unknown as PPOBTransaction) : null;
+  const pawnTx = isPawn ? (receiptData as PawnRecord) : null;
 
   const isCardAtmTx = Boolean(
     atmTx &&
@@ -179,6 +182,12 @@ export const ThermalReceiptModal: React.FC = () => {
   } else if (agTx) {
     receiptCategoryBadge = 'TRANSFER & LOKET AGEN';
     receiptTitle = '*** STRUK TRANSAKSI LOKET AGEN ***';
+  } else if (pawnTx) {
+    receiptCategoryBadge = 'GADAI BARANG & JAMINAN';
+    receiptTitle =
+      pawnTx.status === 'lunas'
+        ? '*** BUKTI PELUNASAN & TEBUS GADAI ***'
+        : '*** SURAT BUKTI GADAI BARANG ***';
   }
 
   const divider =
@@ -445,6 +454,24 @@ export const ThermalReceiptModal: React.FC = () => {
       lines.push(`Pokok     : Rp ${agTx.nominal.toLocaleString('id-ID')}`);
       lines.push(`Admin     : Rp ${(agTx.bankAdminFee + agTx.counterFee).toLocaleString('id-ID')}`);
       lines.push(`TOTAL     : Rp ${agTx.totalCustomerPaid.toLocaleString('id-ID')}`);
+    } else if (pawnTx) {
+      lines.push(`Kode Gadai: ${pawnTx.pawnCode}`);
+      lines.push(`Tgl Gadai : ${pawnTx.date}`);
+      lines.push(`Jatuh Tmp : ${pawnTx.dueDate}`);
+      lines.push(
+        `Nasabah   : ${pawnTx.customerName}${
+          pawnTx.customerPhone && pawnTx.customerPhone !== '-' ? ` (${pawnTx.customerPhone})` : ''
+        }`
+      );
+      lines.push(`Jaminan   : ${pawnTx.itemName} [${pawnTx.itemCategory}]`);
+      if (pawnTx.itemConditionNote) lines.push(`Kondisi   : ${pawnTx.itemConditionNote}`);
+      lines.push(divider);
+      lines.push(`Pinjaman  : Rp ${pawnTx.loanAmount.toLocaleString('id-ID')}`);
+      lines.push(`Biaya Jasa: Rp ${pawnTx.serviceFee.toLocaleString('id-ID')}`);
+      lines.push(`Total Tebus: Rp ${pawnTx.totalRepayable.toLocaleString('id-ID')}`);
+      lines.push(`Dibayar   : Rp ${pawnTx.paidAmount.toLocaleString('id-ID')}`);
+      lines.push(`Sisa Tebus: Rp ${pawnTx.remainingAmount.toLocaleString('id-ID')}`);
+      lines.push(`Status    : ${pawnTx.status.replace(/_/g, ' ').toUpperCase()}`);
     }
 
     lines.push(divider);
@@ -1002,6 +1029,34 @@ export const ThermalReceiptModal: React.FC = () => {
                   </div>
                 </>
               )}
+
+              {/* 6. Gadai Meta */}
+              {pawnTx && (
+                <>
+                  <div className="flex justify-between">
+                    <span className="text-slate-500">Kode Gadai:</span>
+                    <span className="font-black text-slate-900 font-mono">{pawnTx.pawnCode}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-slate-500">Tgl Gadai :</span>
+                    <span>{pawnTx.date}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-slate-500">Jatuh Tmp :</span>
+                    <span className="font-bold text-amber-900">{pawnTx.dueDate}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-slate-500">Nasabah   :</span>
+                    <span className="font-bold text-slate-900">{pawnTx.customerName}</span>
+                  </div>
+                  {pawnTx.customerPhone && pawnTx.customerPhone !== '-' && (
+                    <div className="flex justify-between">
+                      <span className="text-slate-500">No Telp/WA:</span>
+                      <span>{pawnTx.customerPhone}</span>
+                    </div>
+                  )}
+                </>
+              )}
             </div>
 
             <div className="text-center font-bold text-slate-400 select-none overflow-hidden my-0.5 text-[10px]">
@@ -1210,6 +1265,27 @@ export const ThermalReceiptModal: React.FC = () => {
                 <div className="flex justify-between text-slate-600 text-[10px]">
                   <span>Status Server:</span>
                   <span className="text-emerald-700 font-bold uppercase">{ppobTx.status}</span>
+                </div>
+              </div>
+            )}
+
+            {/* F. Gadai Barang Breakdown */}
+            {pawnTx && (
+              <div className="space-y-1 py-0.5">
+                <div className="text-[10px] text-slate-800 bg-slate-50 p-1.5 rounded border border-slate-200">
+                  <div className="font-black text-slate-900">{pawnTx.itemName}</div>
+                  <div className="text-slate-600">Kategori: {pawnTx.itemCategory}</div>
+                  {pawnTx.itemConditionNote && (
+                    <div className="text-slate-600">Kondisi: {pawnTx.itemConditionNote}</div>
+                  )}
+                </div>
+                <div className="flex justify-between pt-0.5">
+                  <span className="text-slate-600">Pokok Pinjaman:</span>
+                  <span className="font-mono font-bold">Rp {pawnTx.loanAmount.toLocaleString('id-ID')}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-600">Biaya Jasa Gadai:</span>
+                  <span className="font-mono">Rp {pawnTx.serviceFee.toLocaleString('id-ID')}</span>
                 </div>
               </div>
             )}
@@ -1570,6 +1646,39 @@ export const ThermalReceiptModal: React.FC = () => {
                   </div>
                   <div className="text-center text-[10px] text-emerald-800 font-extrabold bg-emerald-50 py-1 rounded mt-1 border border-emerald-300">
                     STATUS: PENGISIAN SUKSES
+                  </div>
+                </>
+              )}
+
+              {/* Gadai Total */}
+              {pawnTx && (
+                <>
+                  <div className="flex justify-between font-black text-slate-900 text-sm">
+                    <span>TOTAL TEBUSAN:</span>
+                    <span className="font-mono">
+                      Rp {pawnTx.totalRepayable.toLocaleString('id-ID')}
+                    </span>
+                  </div>
+                  <div className="flex justify-between text-emerald-800 text-[10.5px]">
+                    <span>Sudah Dibayar:</span>
+                    <span className="font-mono font-bold">
+                      Rp {pawnTx.paidAmount.toLocaleString('id-ID')}
+                    </span>
+                  </div>
+                  <div className="flex justify-between text-rose-700 font-black text-[11px]">
+                    <span>Sisa Tebusan:</span>
+                    <span className="font-mono">
+                      Rp {pawnTx.remainingAmount.toLocaleString('id-ID')}
+                    </span>
+                  </div>
+                  <div
+                    className={`text-center text-[10px] font-extrabold py-1 rounded mt-1 border ${
+                      pawnTx.status === 'lunas'
+                        ? 'text-emerald-800 bg-emerald-50 border-emerald-300'
+                        : 'text-amber-900 bg-amber-50 border-amber-300'
+                    }`}
+                  >
+                    STATUS: {pawnTx.status.replace(/_/g, ' ').toUpperCase()}
                   </div>
                 </>
               )}

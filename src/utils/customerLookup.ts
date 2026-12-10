@@ -138,7 +138,7 @@ export const buildCustomerDirectory = (
     if (isGenericCustomerName(cleanName)) return;
     if (!cleanTarget && !entry.cardLast4) return;
 
-    const dedupeKey = `${cleanName.toLowerCase()}::${(cleanTarget || entry.cardLast4 || '').toLowerCase()}::${entry.kind}`;
+    const dedupeKey = `${cleanName.toLowerCase()}::${(cleanTarget || entry.cardLast4 || '').toLowerCase()}::${entry.kind}::${(entry.provider || '').toLowerCase()}`;
     const existing = entryMap.get(dedupeKey);
     if (existing) {
       existing.usageCount += 1;
@@ -214,6 +214,23 @@ export const buildCustomerDirectory = (
           channelTag: `Transfer · ${tx.bankName}`,
           provider: tx.bankName,
           cardType: tx.cardType,
+          lastDate: tx.date || '',
+        });
+      }
+      return;
+    }
+
+    if (tx.type === 'qris_atm' || tx.cardType === 'QRIS') {
+      const targetVal = extractedPhone || (tx.cardNumberMasked || tx.targetAccountOrPhone || '').trim();
+      if (targetVal) {
+        upsert({
+          customerName: tx.customerName,
+          targetValue: targetVal,
+          displayTarget: targetVal,
+          kind: 'qris',
+          channelTag: `QRIS · ${tx.bankName}`,
+          provider: tx.bankName,
+          cardType: 'QRIS',
           lastDate: tx.date || '',
         });
       }
@@ -409,17 +426,40 @@ export const buildCustomerDirectory = (
   });
 };
 
+export interface CustomerSearchStrictFilter {
+  kinds?: CustomerSuggestionKind[];
+  providerIncludes?: string[];
+}
+
 export const searchCustomerDirectory = (
   entries: CustomerDirectoryEntry[],
   query: string,
   preferKinds: CustomerSuggestionKind[] = [],
-  limit: number = 8
+  limit: number = 8,
+  strictFilter?: CustomerSearchStrictFilter
 ): CustomerDirectoryEntry[] => {
   const q = query.trim().toLowerCase();
   const preferSet = new Set(preferKinds);
+  const strictKindsSet = strictFilter?.kinds?.length ? new Set(strictFilter.kinds) : null;
+  const strictProviders = (strictFilter?.providerIncludes || [])
+    .map((p) => p.trim().toLowerCase())
+    .filter(Boolean);
 
   const scored = entries
     .map((entry) => {
+      if (strictKindsSet && !strictKindsSet.has(entry.kind)) {
+        return null;
+      }
+
+      if (strictProviders.length > 0) {
+        const provLower = (entry.provider || '').toLowerCase();
+        const tagLower = entry.channelTag.toLowerCase();
+        const matchesProvider = strictProviders.some(
+          (sp) => provLower === sp || provLower.includes(sp) || sp.includes(provLower) || tagLower.includes(sp)
+        );
+        if (!matchesProvider) return null;
+      }
+
       const nameLower = entry.customerName.toLowerCase();
       const targetLower = entry.targetValue.toLowerCase();
       const tagLower = entry.channelTag.toLowerCase();
