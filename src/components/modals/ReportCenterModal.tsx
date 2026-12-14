@@ -28,6 +28,7 @@ import {
   rpCompact,
 } from '../../utils/pdfReportBuilder';
 import { toLocalDateKey } from '../../utils/customerAnalytics';
+import { mergeAllDebtsForRecap } from '../../utils/debtArchive';
 
 const PERIOD_OPTIONS: Array<{ id: ReportPeriodPreset; label: string }> = [
   { id: 'hari_ini', label: 'Hari Ini' },
@@ -97,9 +98,15 @@ export const ReportCenterModal: React.FC = () => {
     pawns,
     mutations,
     debts,
+    archivedDebts,
     returns,
     shiftHistory,
   } = usePOS();
+
+  const allDebtsForReport = useMemo(
+    () => mergeAllDebtsForRecap(debts, archivedDebts),
+    [debts, archivedDebts]
+  );
 
   const [selectedSections, setSelectedSections] = useState<ReportSectionId[]>(
     DEFAULT_ALL_SECTION_IDS
@@ -145,6 +152,10 @@ export const ReportCenterModal: React.FC = () => {
     services.forEach((s) => collect(s.dateIn));
     printOrders.forEach((p) => collect(p.date));
     mutations.forEach((m) => collect(m.timestamp));
+    allDebtsForReport.forEach((d) => {
+      collect(d.date);
+      collect(d.paidOffAt);
+    });
     return Array.from(yrSet).sort((a, b) => b.localeCompare(a));
   }, [
     transactions,
@@ -154,6 +165,7 @@ export const ReportCenterModal: React.FC = () => {
     services,
     printOrders,
     mutations,
+    allDebtsForReport,
   ]);
 
   useEffect(() => {
@@ -182,7 +194,7 @@ export const ReportCenterModal: React.FC = () => {
         printOrders,
         pawns,
         mutations,
-        debts,
+        debts: allDebtsForReport,
         returns,
         shiftHistory,
         selectedSections,
@@ -209,7 +221,7 @@ export const ReportCenterModal: React.FC = () => {
       printOrders,
       pawns,
       mutations,
-      debts,
+      allDebtsForReport,
       returns,
       shiftHistory,
       selectedSections,

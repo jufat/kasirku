@@ -9,13 +9,16 @@ import {
   Percent,
   X,
   FileText,
+  Clock,
 } from 'lucide-react';
 import { usePOS } from '../../context/POSContext';
 import { DebtRecord } from '../../types/pos';
+import { getDebtAutoDeleteCountdown } from '../../utils/debtArchive';
 
 export const HutangReturView: React.FC = () => {
   const {
     debts,
+    archivedDebts,
     payDebt,
     addDebt,
     returns,
@@ -249,6 +252,24 @@ export const HutangReturView: React.FC = () => {
               </button>
             </div>
 
+            <div className="flex flex-wrap items-center justify-between gap-2 bg-white/90 border border-purple-200/80 rounded-xl px-3 py-2 text-[11px] text-slate-600">
+              <div className="flex items-center gap-2 min-w-0">
+                <Clock className="w-3.5 h-3.5 text-purple-600 shrink-0" />
+                <span>
+                  Piutang berstatus <strong className="text-emerald-700">Lunas</strong> otomatis terhapus dari daftar dalam{' '}
+                  <strong className="text-slate-800">7 hari</strong>, namun tetap tersimpan permanen di{' '}
+                  <strong className="text-slate-800">Laporan PDF / Rekapan</strong> ({archivedDebts.length} arsip lunas tersimpan).
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => openReportCenter(['ringkasan', 'hutang_retur'])}
+                className="text-purple-700 hover:text-purple-900 font-bold underline underline-offset-2 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                Unduh Rekapan
+              </button>
+            </div>
+
             <div className="flex flex-col md:flex-row items-stretch md:items-center justify-between gap-2">
               <div className="relative flex-1 max-w-sm">
                 <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
@@ -402,9 +423,19 @@ export const HutangReturView: React.FC = () => {
                               Bayar / Cicil
                             </button>
                           ) : (
-                            <span className="text-[11px] text-slate-400 font-semibold">
-                              Lunas
-                            </span>
+                            <div
+                              className="text-[11px] text-slate-500 font-semibold leading-tight"
+                              title={
+                                d.paidOffAt
+                                  ? `Lunas pada ${new Date(d.paidOffAt).toLocaleString('id-ID')}. Tersimpan permanen di Laporan PDF.`
+                                  : 'Lunas. Tersimpan permanen di Laporan PDF.'
+                              }
+                            >
+                              <div className="text-emerald-700 font-bold">Lunas</div>
+                              <div className="text-[10px] text-slate-400 font-mono tabular-nums">
+                                {getDebtAutoDeleteCountdown(d)?.label || 'Hapus dlm 7 hr'}
+                              </div>
+                            </div>
                           )}
                         </td>
                       </tr>

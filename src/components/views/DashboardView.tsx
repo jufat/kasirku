@@ -1883,6 +1883,7 @@ export const DashboardView: React.FC = () => {
                 <th className="py-2 px-3">Buka → Tutup</th>
                 <th className="py-2 px-3 text-right">Modal Awal</th>
                 <th className="py-2 px-3 text-right">Fisik Laci</th>
+                <th className="py-2 px-3 text-right">Saldo Digital</th>
                 <th className="py-2 px-3 text-center">Selisih</th>
                 <th className="py-2 px-3">Keterangan</th>
               </tr>
@@ -1891,6 +1892,7 @@ export const DashboardView: React.FC = () => {
               {shiftHistory && shiftHistory.length > 0 ? (
                 shiftHistory.slice(0, 6).map((rec) => {
                   const isMatch = rec.difference === 0;
+                  const nonZeroDigital = (rec.digitalBalances || []).filter((d) => d.amount > 0);
                   return (
                     <tr key={rec.id} className="hover:bg-slate-50/70">
                       <td className="py-2 px-3">
@@ -1903,13 +1905,29 @@ export const DashboardView: React.FC = () => {
                       <td className="py-2 px-3 font-mono text-[11px] text-slate-700">
                         {rec.startTime} → {rec.endTime}
                       </td>
-                      <td className="py-2 px-3 text-right font-mono">
+                      <td className="py-2 px-3 text-right font-mono tabular-nums">
                         Rp {rec.startingCash.toLocaleString('id-ID')}
                       </td>
-                      <td className="py-2 px-3 text-right font-mono font-bold text-slate-900">
+                      <td className="py-2 px-3 text-right font-mono font-bold text-slate-900 tabular-nums">
                         Rp {rec.actualCash.toLocaleString('id-ID')}
                       </td>
-                      <td className="py-2 px-3 text-center font-mono font-bold">
+                      <td className="py-2 px-3 text-right font-mono tabular-nums">
+                        {rec.totalDigitalBalance !== undefined ? (
+                          <div>
+                            <div className="font-bold text-teal-800">
+                              Rp {rec.totalDigitalBalance.toLocaleString('id-ID')}
+                            </div>
+                            {nonZeroDigital.length > 0 && (
+                              <div className="text-[10px] text-slate-500 truncate max-w-[180px] ml-auto" title={nonZeroDigital.map((d) => `${d.label}: Rp ${d.amount.toLocaleString('id-ID')}`).join(' · ')}>
+                                {nonZeroDigital.map((d) => d.label).join(', ')}
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <span className="text-slate-400">-</span>
+                        )}
+                      </td>
+                      <td className="py-2 px-3 text-center font-mono font-bold tabular-nums">
                         <span
                           className={
                             isMatch

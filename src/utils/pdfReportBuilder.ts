@@ -793,7 +793,8 @@ export function buildComprehensiveReportData(
     (d) =>
       (input.periodPreset === 'semua' ||
         d.status !== 'lunas' ||
-        isWithinDateRange(d.date, startKey, endKey)) &&
+        isWithinDateRange(d.date, startKey, endKey) ||
+        (d.paidOffAt ? isWithinDateRange(d.paidOffAt, startKey, endKey) : false)) &&
       matchesQuery(q, [d.invoiceOrRef, d.customerName, d.customerPhone, d.status, d.note])
   );
 
@@ -1420,16 +1421,23 @@ export function buildComprehensiveReportData(
     const totalRemDebt = debtList.reduce((a, d) => a + d.remainingAmount, 0);
 
     const combinedRows: string[][] = [
-      ...debtList.map((d) => [
-        'KASBON',
-        d.invoiceOrRef,
-        d.date,
-        shortText(`${d.customerName} (${d.customerPhone})`, 24),
-        rp(d.totalAmount),
-        rp(d.paidAmount),
-        rp(d.remainingAmount),
-        `${d.status.replace(/_/g, ' ').toUpperCase()} · JT ${d.dueDate}`,
-      ]),
+      ...debtList.map((d) => {
+        const paidKey = d.paidOffAt ? extractFlexibleDateKey(d.paidOffAt) : null;
+        const statusLabel =
+          d.status === 'lunas'
+            ? `LUNAS${paidKey ? ` (${paidKey})` : ''}`
+            : `${d.status.replace(/_/g, ' ').toUpperCase()} · JT ${d.dueDate}`;
+        return [
+          'KASBON',
+          d.invoiceOrRef,
+          d.date,
+          shortText(`${d.customerName} (${d.customerPhone})`, 24),
+          rp(d.totalAmount),
+          rp(d.paidAmount),
+          rp(d.remainingAmount),
+          statusLabel,
+        ];
+      }),
       ...returnList.map((r) => [
         'RETUR',
         r.returNo,
@@ -1468,18 +1476,26 @@ export function buildComprehensiveReportData(
       id: 'shift',
       title: 'Riwayat Tutup Kasir & Shift Petugas',
       subtitle: `Shift aktif: ${input.shift.shiftName} (${input.shift.cashierName}) · ${shiftList.length} riwayat tutup shift`,
-      headers: ['Shift', 'Petugas', 'Buka -> Tutup', 'Kas Awal', 'Kas Sistem', 'Kas Fisik', 'Selisih', 'Setoran', 'Jenis'],
-      rows: shiftList.map((sh) => [
-        `#${sh.shiftNumber} ${sh.shiftName}`,
-        shortText(sh.cashierName, 16),
-        shortText(`${sh.startTime} - ${sh.endTime}`, 28),
-        rp(sh.startingCash),
-        rp(sh.systemCash),
-        rp(sh.actualCash),
-        `${sh.difference >= 0 ? '+' : ''}${rp(sh.difference)}`,
-        rp(sh.depositAmount || 0),
-        sh.closeType === 'tutup_toko' ? 'Tutup Toko' : 'Serah Terima',
-      ]),
+      headers: ['Shift', 'Petugas', 'Buka -> Tutup', 'Kas Awal', 'Kas Fisik', 'Selisih', 'Setoran', 'Total Digital', 'Jenis & Rincian'],
+      rows: shiftList.map((sh) => {
+        const nonZeroDigital = (sh.digitalBalances || [])
+          .filter((d) => d.amount > 0)
+          .map((d) => `${d.label} ${rp(d.amount)}`)
+          .join(', ');
+        const typeLabel = sh.closeType === 'tutup_toko' ? 'Tutup Toko' : 'Serah Terima';
+        const detailCol = nonZeroDigital ? `${typeLabel} · ${shortText(nonZeroDigital, 42)}` : typeLabel;
+        return [
+          `#${sh.shiftNumber} ${sh.shiftName}`,
+          shortText(sh.cashierName, 16),
+          shortText(`${sh.startTime} - ${sh.endTime}`, 28),
+          rp(sh.startingCash),
+          rp(sh.actualCash),
+          `${sh.difference >= 0 ? '+' : ''}${rp(sh.difference)}`,
+          rp(sh.depositAmount || 0),
+          sh.totalDigitalBalance !== undefined ? rp(sh.totalDigitalBalance) : '-',
+          detailCol,
+        ];
+      }),
       rightAlignCols: [3, 4, 5, 6, 7],
       emptyMessage: 'Belum ada riwayat penutupan shift kasir yang tercatat.',
     });

@@ -307,6 +307,7 @@ export interface DebtRecord {
   remainingAmount: number;
   dueDate: string;
   status: 'belum_lunas' | 'cicilan' | 'lunas';
+  paidOffAt?: string;
   discount?: number;
   note?: string;
 }
@@ -334,6 +335,23 @@ export interface CashierProfile {
   email: string;
 }
 
+export interface ShiftCashDenominations {
+  d100000: number;
+  d50000: number;
+  d20000: number;
+  d10000: number;
+  d5000: number;
+  d2000: number;
+  d1000: number;
+  pecahCoins: number;
+}
+
+export interface ShiftDigitalBalanceEntry {
+  id: string;
+  label: string;
+  amount: number;
+}
+
 export interface ShiftRecord {
   id: string;
   shiftNumber: number;
@@ -351,6 +369,11 @@ export interface ShiftRecord {
   depositAmount?: number;
   depositRecipient?: string;
   remainingCashInDrawer: number;
+  cashDenominations?: ShiftCashDenominations;
+  digitalBalances?: ShiftDigitalBalanceEntry[];
+  totalDigitalBalance?: number;
+  systemDigitalBalance?: number;
+  digitalDifference?: number;
   note?: string;
   closeType: 'tutup_toko' | 'serah_terima';
 }

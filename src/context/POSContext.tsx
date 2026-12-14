@@ -36,6 +36,8 @@ import {
   PawnFundingChannel,
   PawnPaymentEntry,
   PawnStatus,
+  ShiftCashDenominations,
+  ShiftDigitalBalanceEntry,
 } from '../types/pos';
 import * as XLSX from 'xlsx';
 import {
@@ -89,6 +91,7 @@ import {
   hasLiveGmailToken,
   getConnectedLiveEmails,
 } from '../utils/gmailAutoCapture';
+import { partitionDebtsForAutoArchive } from '../utils/debtArchive';
 
 interface POSContextType {
   // Navigation & Role
@@ -314,6 +317,7 @@ interface POSContextType {
 
   // Debts & Returns
   debts: DebtRecord[];
+  archivedDebts: DebtRecord[];
   payDebt: (debtId: string, payAmount: number, discountAmount?: number) => void;
   addDebt: (debt: Omit<DebtRecord, 'id' | 'remainingAmount' | 'status'>) => void;
   returns: ReturnRecord[];
@@ -447,13 +451,20 @@ interface POSContextType {
       depositRecipient: string;
       remainingCashForDrawer: number;
     },
-    closeType?: 'tutup_toko' | 'serah_terima'
+    closeType?: 'tutup_toko' | 'serah_terima',
+    closingBreakdown?: {
+      cashDenominations?: ShiftCashDenominations;
+      digitalBalances?: ShiftDigitalBalanceEntry[];
+      totalDigitalBalance?: number;
+      syncSystemDigitalBalance?: boolean;
+    }
   ) => {
     systemCash: number;
     actualCash: number;
     difference: number;
     depositAmount?: number;
     remainingCash?: number;
+    totalDigitalBalance?: number;
   };
   openNewShift: (
     startingCash: number,
@@ -692,6 +703,15 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return saved ? JSON.parse(saved) : INITIAL_DEBTS;
   });
 
+  const [archivedDebts, setArchivedDebts] = useState<DebtRecord[]>(() => {
+    try {
+      const saved = localStorage.getItem('jufat_debts_archive');
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+
   const [returns, setReturns] = useState<ReturnRecord[]>(() => {
     const saved = localStorage.getItem('jufat_returns');
     return saved ? JSON.parse(saved) : INITIAL_RETURNS;
@@ -926,6 +946,46 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   useEffect(() => {
     localStorage.setItem('jufat_debts', JSON.stringify(debts));
   }, [debts]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('jufat_debts_archive', JSON.stringify(archivedDebts));
+    } catch (e) {
+      console.error(e);
+    }
+  }, [archivedDebts]);
+
+  const runPaidDebtAutoArchive = useCallback(() => {
+    const result = partitionDebtsForAutoArchive(debts, archivedDebts, Date.now());
+    if (result.didChangeArchive) {
+      setArchivedDebts(result.archivedDebts);
+    }
+    if (result.didChangeActive) {
+      setDebts(result.activeDebts);
+    }
+  }, [debts, archivedDebts]);
+
+  useEffect(() => {
+    runPaidDebtAutoArchive();
+  }, [runPaidDebtAutoArchive]);
+
+  useEffect(() => {
+    const interval = setInterval(() => {
+      runPaidDebtAutoArchive();
+    }, 60 * 1000);
+    const handleVisibilityOrFocus = () => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        runPaidDebtAutoArchive();
+      }
+    };
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+    };
+  }, [runPaidDebtAutoArchive]);
 
   useEffect(() => {
     localStorage.setItem('jufat_returns', JSON.stringify(returns));
@@ -2769,11 +2829,13 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       prevDebts.map((d) => {
         if (d.invoiceOrRef === id && d.status !== 'lunas') {
           const rem = Math.max(0, nextTotal - d.paidAmount);
+          const nextStatus = rem === 0 ? 'lunas' : d.paidAmount > 0 ? 'cicilan' : 'belum_lunas';
           return {
             ...d,
             totalAmount: nextTotal,
             remainingAmount: rem,
-            status: rem === 0 ? 'lunas' : d.paidAmount > 0 ? 'cicilan' : 'belum_lunas',
+            status: nextStatus,
+            paidOffAt: nextStatus === 'lunas' ? d.paidOffAt || new Date().toISOString() : undefined,
             note: updates.revisionReason?.trim()
               ? `${d.note} [Revisi: ${updates.revisionReason.trim()}]`
               : d.note,
@@ -3164,6 +3226,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             paidAmount: newPaid,
             remainingAmount: newRemain,
             status: newStatus,
+            paidOffAt: newStatus === 'lunas' ? d.paidOffAt || new Date().toISOString() : undefined,
           };
         }
         return d;
@@ -3242,11 +3305,13 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const addDebt = (debt: Omit<DebtRecord, 'id' | 'remainingAmount' | 'status'>) => {
+    const isPaid = debt.paidAmount >= debt.totalAmount;
     const newDebt: DebtRecord = {
       ...debt,
       id: `dbt-${Date.now()}`,
-      remainingAmount: debt.totalAmount - debt.paidAmount,
-      status: debt.paidAmount >= debt.totalAmount ? 'lunas' : debt.paidAmount > 0 ? 'cicilan' : 'belum_lunas',
+      remainingAmount: Math.max(0, debt.totalAmount - debt.paidAmount),
+      status: isPaid ? 'lunas' : debt.paidAmount > 0 ? 'cicilan' : 'belum_lunas',
+      paidOffAt: isPaid ? debt.paidOffAt || new Date().toISOString() : undefined,
     };
     setDebts((prev) => [newDebt, ...prev]);
   };
@@ -4051,7 +4116,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setIsReceiptModalOpen(false);
   };
 
-  // Shift Drawer Closing & Reconciliation (Dukungan Setoran Kasir & Tutup Toko Bukan 24 Jam)
+  // Shift Drawer Closing & Reconciliation (Dukungan Setoran Kasir, Pecahan Uang, & Saldo Digital)
   const closeShiftDrawer = (
     actualCash: number,
     note?: string,
@@ -4060,7 +4125,13 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       depositRecipient: string;
       remainingCashForDrawer: number;
     },
-    closeType: 'tutup_toko' | 'serah_terima' = 'tutup_toko'
+    closeType: 'tutup_toko' | 'serah_terima' = 'tutup_toko',
+    closingBreakdown?: {
+      cashDenominations?: ShiftCashDenominations;
+      digitalBalances?: ShiftDigitalBalanceEntry[];
+      totalDigitalBalance?: number;
+      syncSystemDigitalBalance?: boolean;
+    }
   ) => {
     const diff = actualCash - drawerCashBalance;
     const nowTime = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
@@ -4105,6 +4176,25 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setMutations((prev) => [depositMutation, ...prev]);
     }
 
+    const cleanDigitalBalances = (closingBreakdown?.digitalBalances || []).filter(
+      (entry) => entry.label.trim() !== '' && (entry.amount > 0 || ['DANA', 'OVO', 'GoPay', 'SeaBank', 'BSI', 'Gong'].includes(entry.label))
+    );
+    const hasDigitalBreakdown = closingBreakdown?.totalDigitalBalance !== undefined;
+    const totalDigitalBalance = hasDigitalBreakdown
+      ? Math.max(0, closingBreakdown?.totalDigitalBalance || 0)
+      : undefined;
+    const prevSystemDigital = digitalBalance;
+    const digitalDiff =
+      totalDigitalBalance !== undefined ? totalDigitalBalance - prevSystemDigital : undefined;
+
+    if (
+      closingBreakdown?.syncSystemDigitalBalance &&
+      totalDigitalBalance !== undefined &&
+      totalDigitalBalance !== prevSystemDigital
+    ) {
+      updateDigitalBalance(totalDigitalBalance);
+    }
+
     // 3. Catat Riwayat Shift (Shift Record)
     const newRecord: ShiftRecord = {
       id: `shift-rec-${Date.now()}`,
@@ -4123,6 +4213,11 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       depositAmount: depositOptions?.depositAmount,
       depositRecipient: depositOptions?.depositRecipient,
       remainingCashInDrawer: finalRemainingCash,
+      cashDenominations: closingBreakdown?.cashDenominations,
+      digitalBalances: cleanDigitalBalances.length > 0 ? cleanDigitalBalances : undefined,
+      totalDigitalBalance,
+      systemDigitalBalance: hasDigitalBreakdown ? prevSystemDigital : undefined,
+      digitalDifference: digitalDiff,
       note: note || (closeType === 'tutup_toko' ? 'Tutup kasir malam (Toko Tutup)' : 'Serah terima pergantian shift'),
       closeType,
     };
@@ -4144,6 +4239,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       difference: diff,
       depositAmount: depositOptions?.depositAmount,
       remainingCash: finalRemainingCash,
+      totalDigitalBalance,
     };
   };
 
@@ -4259,6 +4355,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setTxActivityLogs([]);
     setServices([]);
     setDebts([]);
+    setArchivedDebts([]);
     setReturns([]);
     setPawns([]);
 
@@ -4303,6 +4400,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       localStorage.setItem('jufat_services', JSON.stringify([]));
       localStorage.setItem('jufat_print_orders', JSON.stringify([]));
       localStorage.setItem('jufat_debts', JSON.stringify([]));
+      localStorage.setItem('jufat_debts_archive', JSON.stringify([]));
       localStorage.setItem('jufat_returns', JSON.stringify([]));
       localStorage.setItem('jufat_pawns', JSON.stringify([]));
       localStorage.setItem('jufat_mutations', JSON.stringify([cleanMutation]));
@@ -4331,6 +4429,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setPrintOrders(INITIAL_PRINT_ORDERS);
     setMutations(INITIAL_MUTATIONS);
     setDebts(INITIAL_DEBTS);
+    setArchivedDebts([]);
     setReturns(INITIAL_RETURNS);
     setPawns([]);
     setShift(INITIAL_SHIFT);
@@ -4360,9 +4459,11 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       printServices,
       mutations,
       debts,
+      archivedDebts,
       returns,
       pawns,
       shift,
+      shiftHistory,
     };
     const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -4392,9 +4493,11 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (data.printServices) setPrintServices(data.printServices);
       if (data.mutations) setMutations(data.mutations);
       if (data.debts) setDebts(data.debts);
+      if (data.archivedDebts) setArchivedDebts(data.archivedDebts);
       if (data.returns) setReturns(data.returns);
       if (data.pawns) setPawns(data.pawns);
       if (data.shift) setShift(data.shift);
+      if (data.shiftHistory) setShiftHistory(data.shiftHistory);
       return true;
     } catch {
       return false;
@@ -4417,6 +4520,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setPrintServices(PRINT_PRICE_LIST);
     setMutations(INITIAL_MUTATIONS);
     setDebts(INITIAL_DEBTS);
+    setArchivedDebts([]);
     setReturns(INITIAL_RETURNS);
     setPawns([]);
     setShift(INITIAL_SHIFT);
@@ -4442,9 +4546,11 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       printServices,
       mutations,
       debts,
+      archivedDebts,
       returns,
       pawns,
       shift,
+      shiftHistory,
     };
   };
 
@@ -4507,6 +4613,10 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setDebts(data.debts);
         localStorage.setItem('jufat_debts', JSON.stringify(data.debts));
       }
+      if (data.archivedDebts) {
+        setArchivedDebts(data.archivedDebts);
+        localStorage.setItem('jufat_debts_archive', JSON.stringify(data.archivedDebts));
+      }
       if (data.returns) {
         setReturns(data.returns);
         localStorage.setItem('jufat_returns', JSON.stringify(data.returns));
@@ -4518,6 +4628,10 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (data.shift) {
         setShift(data.shift);
         localStorage.setItem('jufat_shift', JSON.stringify(data.shift));
+      }
+      if (data.shiftHistory) {
+        setShiftHistory(data.shiftHistory);
+        localStorage.setItem('jufat_shift_history', JSON.stringify(data.shiftHistory));
       }
       const now = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
       setLastSavedTime(now);
@@ -4674,7 +4788,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       pushDataToCloud(syncCode).catch(() => {});
     }, 30000);
     return () => clearInterval(interval);
-  }, [isAutoSyncEnabled, syncCode, products, transactions, mutations, debts, services, pawns]);
+  }, [isAutoSyncEnabled, syncCode, products, transactions, mutations, debts, archivedDebts, services, pawns]);
 
   // =========================================================================
   // AUTOMATIC TRANSACTION CAPTURE ENGINE (Gmail + HP Notification Webhook)
@@ -5294,6 +5408,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         lastSyncEvent,
         clearLastSyncEvent,
         debts,
+        archivedDebts,
         payDebt,
         addDebt,
         returns,
