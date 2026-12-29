@@ -18,8 +18,10 @@ import {
   Smartphone,
   Cloud,
   QrCode,
+  Palette,
 } from 'lucide-react';
 import { usePOS } from '../../context/POSContext';
+import { THEME_PRESET_LIST } from '../../utils/themePresets';
 
 const PRESET_LOGOS = [
   {
@@ -64,6 +66,8 @@ export const PengaturanShiftView: React.FC = () => {
     pushDataToCloud,
     pullDataFromCloud,
     disconnectSync,
+    themeAccent,
+    setThemeAccent,
   } = usePOS();
 
   // Store profile form states
@@ -265,6 +269,46 @@ export const PengaturanShiftView: React.FC = () => {
           </button>
         </div>
       )}
+
+      {/* Compact Theme Accent Selector */}
+      <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="w-9 h-9 rounded-xl bg-slate-100 text-slate-700 flex items-center justify-center shrink-0">
+            <Palette className="w-4 h-4" />
+          </div>
+          <div className="min-w-0">
+            <h4 className="text-xs font-extrabold text-slate-900 leading-tight">
+              Nuansa Warna Tampilan
+            </h4>
+            <p className="text-[11px] text-slate-500">
+              Pilih suasana warna sidebar dan header yang paling nyaman dilihat sehari-hari.
+            </p>
+          </div>
+        </div>
+        <div className="flex items-center gap-2 flex-wrap shrink-0">
+          {THEME_PRESET_LIST.map((preset) => {
+            const isSelected = themeAccent === preset.id;
+            return (
+              <button
+                key={preset.id}
+                type="button"
+                onClick={() => setThemeAccent(preset.id)}
+                className={`min-h-[38px] px-3 py-1.5 rounded-xl border text-xs font-bold flex items-center gap-2 transition cursor-pointer whitespace-nowrap ${
+                  isSelected
+                    ? 'border-slate-900 bg-slate-900 text-white shadow-xs'
+                    : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                <span
+                  className="w-3.5 h-3.5 rounded-full border border-white/60 shrink-0"
+                  style={{ backgroundColor: preset.swatch }}
+                />
+                <span>{preset.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
 
       {activeSection === 'shift_mode' && (
         <div
@@ -727,9 +771,9 @@ export const PengaturanShiftView: React.FC = () => {
 
             {/* Auto sync switch */}
             <div className="bg-slate-50 p-4 rounded-xl border border-slate-200 space-y-2 text-xs">
-              <span className="text-slate-500 font-semibold block">Auto-Sync Otomatis (30 Detik)</span>
+              <span className="text-slate-500 font-semibold block">Auto-Sync Otomatis (Real-Time)</span>
               <p className="text-[11px] text-slate-600">
-                Kirim pembaruan kasir & transaksi ke cloud secara otomatis setiap 30 detik saat kode aktif.
+                Kirim pembaruan seluruh transaksi &amp; stok ke cloud otomatis 3 detik setelah ada perubahan (dengan cadangan sinkron tiap 45 detik) saat kode aktif.
               </p>
               <div className="pt-1 flex items-center gap-3">
                 <label className="relative inline-flex items-center cursor-pointer">

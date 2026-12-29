@@ -1,4 +1,5 @@
 import React from 'react';
+import { AlertTriangle, X } from 'lucide-react';
 import { POSProvider, usePOS } from './context/POSContext';
 import { Sidebar } from './components/Sidebar';
 import { TopHeader } from './components/TopHeader';
@@ -25,6 +26,8 @@ const AppContent: React.FC = () => {
   const {
     activeTab,
     isBottomNavVisible,
+    storageWarning,
+    clearStorageWarning,
   } = usePOS();
 
   const renderActiveView = () => {
@@ -58,7 +61,7 @@ const AppContent: React.FC = () => {
   };
 
   return (
-    <div id="app-shell" className="flex h-dvh w-screen overflow-hidden bg-[#f8fafc] text-slate-800 antialiased font-sans">
+    <div id="app-shell" className="flex h-dvh w-screen overflow-hidden bg-[#f3f6f5] text-slate-900 antialiased font-sans">
       {/* Persistent Navigation Sidebar (Desktop & Mobile Drawer) */}
       <Sidebar />
 
@@ -66,6 +69,24 @@ const AppContent: React.FC = () => {
       <div className="flex-1 flex flex-col h-full min-w-0 overflow-hidden">
         {/* Top Header Navigation */}
         <TopHeader />
+
+        {/* Browser Storage Safety Warning (only visible when quota fails) */}
+        {storageWarning && (
+          <div className="bg-rose-600 text-white px-4 py-2 text-xs font-semibold flex items-center justify-between gap-3 shrink-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span className="truncate">{storageWarning}</span>
+            </div>
+            <button
+              type="button"
+              onClick={clearStorageWarning}
+              className="p-1 rounded-md hover:bg-white/20 cursor-pointer shrink-0"
+              aria-label="Tutup peringatan penyimpanan"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
 
         {/* Dynamic Viewport with clean mobile bottom bar clearance */}
         <main

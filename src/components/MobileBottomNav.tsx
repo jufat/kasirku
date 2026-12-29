@@ -19,11 +19,17 @@ export const MobileBottomNav: React.FC = () => {
     setIsMobileSidebarOpen,
     printOrders,
     services,
+    pawns,
     isBottomNavVisible,
     setIsBottomNavVisible,
   } = usePOS();
 
+  const todayStr = new Date().toISOString().slice(0, 10);
   const lowStockCount = products.filter((p) => p.stock <= p.minStock).length;
+  const overduePawnsCount = pawns.filter(
+    (p) => (p.status === 'aktif' || p.status === 'diperpanjang') && p.dueDate && p.dueDate <= todayStr
+  ).length;
+  const moreAlertCount = lowStockCount + overduePawnsCount;
   const activePrintOrdersCount = printOrders.filter(
     (o) => o.status === 'antrean' || o.status === 'proses'
   ).length;
@@ -136,9 +142,9 @@ export const MobileBottomNav: React.FC = () => {
         >
           <div className="relative">
             <Menu className="w-5 h-5 text-slate-600 stroke-[2]" />
-            {lowStockCount > 0 && (
+            {moreAlertCount > 0 && (
               <span className="absolute -top-1.5 -right-2.5 text-[9px] font-mono tabular-nums font-black px-1 py-0.2 rounded-full leading-none bg-rose-500 text-white border border-white">
-                {lowStockCount}
+                {moreAlertCount}
               </span>
             )}
           </div>

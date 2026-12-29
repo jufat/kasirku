@@ -3,6 +3,7 @@ import {
   AtmMiniTransaction,
   PPOBTransaction,
   POSTransaction,
+  PawnRecord,
   PrintOrder,
   ServiceTicket,
 } from '../types/pos';
@@ -14,6 +15,7 @@ export interface CustomerAnalyticsSources {
   ppobTransactions: PPOBTransaction[];
   services: ServiceTicket[];
   printOrders: PrintOrder[];
+  pawns?: PawnRecord[];
 }
 
 export type CustomerDivision =
@@ -22,7 +24,8 @@ export type CustomerDivision =
   | 'ATM Mini & Agen'
   | 'PPOB & Tagihan'
   | 'Service HP'
-  | 'Percetakan';
+  | 'Percetakan'
+  | 'Gadai Barang';
 
 export interface NormalizedCustomerVisit {
   id: string;
@@ -320,6 +323,26 @@ export const extractDeduplicatedVisits = (
     });
   });
 
+  // 7. Gadai Barang
+  (sources.pawns || []).forEach((pw) => {
+    const dateKey = parseTxDateKey(pw.date);
+    if (!dateKey) return;
+
+    const visitId = `pawn-${pw.id}`;
+    const identity = resolveIdentity(visitId, pw.customerName, pw.customerPhone);
+
+    visits.push({
+      id: visitId,
+      dateKey,
+      rawDate: pw.date,
+      division: 'Gadai Barang',
+      rawName: pw.customerName || 'Nasabah Gadai',
+      normalizedKey: identity.key,
+      isAnonymous: identity.isAnonymous,
+      phone: identity.phone,
+    });
+  });
+
   return visits;
 };
 
@@ -349,6 +372,7 @@ export const computeCustomerStatsForRange = (
     'PPOB & Tagihan': 0,
     'Service HP': 0,
     Percetakan: 0,
+    'Gadai Barang': 0,
   };
 
   const identityMap = new Map<

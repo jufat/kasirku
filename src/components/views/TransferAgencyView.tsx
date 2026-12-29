@@ -99,6 +99,7 @@ export const TransferAgencyView: React.FC = () => {
   const [counterFee, setCounterFee] = useState<number>(5000);
   const [notes, setNotes] = useState<string>('');
   const [successToast, setSuccessToast] = useState<string>('');
+  const [formError, setFormError] = useState<string>('');
 
   const customerDirectory = useMemo(
     () =>
@@ -194,12 +195,13 @@ export const TransferAgencyView: React.FC = () => {
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    setFormError('');
     if (!targetNumber.trim()) {
-      alert('Nomor rekening / nomor e-wallet tujuan wajib diisi!');
+      setFormError('Nomor rekening / nomor e-wallet tujuan wajib diisi.');
       return;
     }
     if (nominal <= 0) {
-      alert('Nominal transaksi minimal Rp 10.000');
+      setFormError('Masukkan nominal transaksi terlebih dahulu.');
       return;
     }
 
@@ -214,7 +216,7 @@ export const TransferAgencyView: React.FC = () => {
       notes
     );
 
-    setSuccessToast(`Transaksi ${tx.refNo} Berhasil Disimpan & Dicatat ke Kas Harian!`);
+    setSuccessToast(`Transaksi ${tx.refNo} berhasil disimpan & dicatat ke Kas Harian!`);
     setTimeout(() => setSuccessToast(''), 4000);
 
     // Reset fields
@@ -227,6 +229,12 @@ export const TransferAgencyView: React.FC = () => {
       {/* Left Form: Agency Terminal */}
       <div className="w-full md:w-[460px] bg-white md:border-r border-slate-200 flex flex-col h-full shadow-xs shrink-0 overflow-y-auto pb-10 md:pb-4">
         <div className="p-5 border-b border-slate-200 bg-slate-50">
+          {formError && (
+            <div className="mb-3 p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
+              <span>{formError}</span>
+            </div>
+          )}
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-xl bg-pink-600 text-white flex items-center justify-center shadow-md">
               <Send className="w-5 h-5" />

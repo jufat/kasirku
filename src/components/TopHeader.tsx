@@ -43,6 +43,7 @@ export const TopHeader: React.FC = () => {
     ppobTransactions,
     services,
     printOrders,
+    pawns,
     openReportCenter,
   } = usePOS();
 
@@ -126,6 +127,7 @@ export const TopHeader: React.FC = () => {
       ppobTransactions,
       services,
       printOrders,
+      pawns,
     });
     return computeCustomerStatsForRange(visits, {
       periodId: 'harian',
@@ -140,6 +142,7 @@ export const TopHeader: React.FC = () => {
     ppobTransactions,
     services,
     printOrders,
+    pawns,
     clockData.fullDate,
   ]);
 

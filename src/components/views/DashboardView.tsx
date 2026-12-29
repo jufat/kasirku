@@ -34,11 +34,17 @@ import {
   History,
   FileText,
   Printer,
+  Bell,
+  Search,
+  ArrowRight,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
   BarChart,
   Bar,
+  PieChart,
+  Pie,
+  Cell,
   XAxis,
   YAxis,
   Tooltip,
@@ -56,6 +62,7 @@ import {
 } from '../../utils/customerAnalytics';
 import { computeStockValuation } from '../../utils/stockValuation';
 import { extractFlexibleDateKey } from '../../utils/pdfReportBuilder';
+import { THEME_PRESETS, THEME_PRESET_LIST } from '../../utils/themePresets';
 
 type TimeframeType = 'harian' | 'mingguan' | 'bulanan' | 'tahunan';
 type ChartMetricMode = 'omzet' | 'volume' | 'target';
@@ -87,14 +94,21 @@ export const DashboardView: React.FC = () => {
     shiftHistory,
     setIsShiftModalOpen,
     openReportCenter,
+    cartTotalCount,
+    setIsMasterCartModalOpen,
+    themeAccent,
+    setThemeAccent,
   } = usePOS();
 
+  const theme = THEME_PRESETS[themeAccent] || THEME_PRESETS.emerald;
   const stockValuation = useMemo(() => computeStockValuation(products), [products]);
 
   const [timeframe, setTimeframe] = useState<TimeframeType>('harian');
   const [chartMetric, setChartMetric] = useState<ChartMetricMode>('omzet');
   const [customerPeriodTab, setCustomerPeriodTab] = useState<'harian' | 'mingguan' | 'bulanan'>('harian');
   const [customerListFilter, setCustomerListFilter] = useState<'sama' | 'semua'>('sama');
+  const [feedFilter, setFeedFilter] = useState<string>('semua');
+  const [feedSearch, setFeedSearch] = useState<string>('');
 
   const [liveTimeInfo, setLiveTimeInfo] = useState<{ dateLabel: string; timeLabel: string }>({
     dateLabel: '',
@@ -371,6 +385,7 @@ export const DashboardView: React.FC = () => {
       atmMini: number;
       ppob: number;
       servisPrint: number;
+      gadai: number;
       transaksi: number;
     }
 
@@ -399,6 +414,7 @@ export const DashboardView: React.FC = () => {
           atmMini: 0,
           ppob: 0,
           servisPrint: 0,
+          gadai: 0,
           transaksi: 0,
         };
         rows.push(row);
@@ -425,6 +441,7 @@ export const DashboardView: React.FC = () => {
           atmMini: 0,
           ppob: 0,
           servisPrint: 0,
+          gadai: 0,
           transaksi: 0,
         };
         rows.push(row);
@@ -445,6 +462,7 @@ export const DashboardView: React.FC = () => {
           atmMini: 0,
           ppob: 0,
           servisPrint: 0,
+          gadai: 0,
           transaksi: 0,
         };
         rows.push(row);
@@ -465,6 +483,7 @@ export const DashboardView: React.FC = () => {
           atmMini: 0,
           ppob: 0,
           servisPrint: 0,
+          gadai: 0,
           transaksi: 0,
         };
         rows.push(row);
@@ -559,6 +578,7 @@ export const DashboardView: React.FC = () => {
       const fee = pw.serviceFee || 0;
       r.labaJasa += fee;
       r.totalPendapatan += fee;
+      r.gadai += 1;
       r.transaksi += 1;
     });
 
@@ -599,6 +619,7 @@ export const DashboardView: React.FC = () => {
       ppobTransactions,
       services,
       printOrders,
+      pawns,
     });
 
     const stats1Hari = computeCustomerStatsForRange(visits, {
@@ -650,6 +671,7 @@ export const DashboardView: React.FC = () => {
     ppobTransactions,
     services,
     printOrders,
+    pawns,
     liveTimeInfo.dateLabel,
   ]);
 
@@ -735,8 +757,300 @@ export const DashboardView: React.FC = () => {
     );
   };
 
+  // Greeting, Division Share Donut, Pending Reminders & Unified Today Feed
+  const hourNow = new Date().getHours();
+  const greetingText =
+    hourNow < 11
+      ? 'Selamat Pagi'
+      : hourNow < 15
+      ? 'Selamat Siang'
+      : hourNow < 18
+      ? 'Selamat Sore'
+      : 'Selamat Malam';
+
+  const dailyTarget = Math.max(1, Math.round(revenueTarget / 30));
+  const dailyAchievement = Math.round((todaySummary.sales / dailyTarget) * 100);
+
+  const divisionShareData = useMemo(() => {
+    const items = [
+      { name: 'Kasir POS', value: totalSalesPOS, color: '#0d9488' },
+      { name: 'ATM & QRIS', value: totalAgencyProfit, color: '#f59e0b' },
+      { name: 'Laba PPOB', value: totalPPOBProfit, color: '#0284c7' },
+      { name: 'Service HP', value: totalServiceRevenue, color: '#2563eb' },
+      { name: 'Percetakan', value: totalPrintRevenue, color: '#e11d48' },
+      { name: 'Gadai Barang', value: totalPawnFee, color: '#0f766e' },
+    ];
+    return items.filter((it) => it.value > 0);
+  }, [
+    totalSalesPOS,
+    totalAgencyProfit,
+    totalPPOBProfit,
+    totalServiceRevenue,
+    totalPrintRevenue,
+    totalPawnFee,
+  ]);
+
+  const totalAllDivisionValue = divisionShareData.reduce((s, d) => s + d.value, 0);
+
+  const readyServicesCount = services.filter((s) => s.status === 'selesai').length;
+  const activePrintQueueCount = (printOrders || []).filter(
+    (o) => o.status === 'antrean' || o.status === 'proses'
+  ).length;
+  const overduePawnsCount = (pawns || []).filter(
+    (p) => (p.status === 'aktif' || p.status === 'diperpanjang') && p.dueDate && p.dueDate <= todayKey
+  ).length;
+  const unpaidDebtCount = debts.filter((d) => d.status !== 'lunas').length;
+
+  const pendingReminders = useMemo(() => {
+    const list: {
+      id: string;
+      label: string;
+      detail: string;
+      tone: 'amber' | 'rose' | 'sky' | 'teal';
+      actionLabel: string;
+      onClick: () => void;
+    }[] = [];
+
+    if (cartTotalCount > 0) {
+      list.push({
+        id: 'cart',
+        label: `${cartTotalCount} Item di Keranjang`,
+        detail: 'Belum dibayar / checkout',
+        tone: 'amber',
+        actionLabel: 'Buka Keranjang',
+        onClick: () => setIsMasterCartModalOpen(true),
+      });
+    }
+    if (overduePawnsCount > 0) {
+      list.push({
+        id: 'pawn',
+        label: `${overduePawnsCount} Gadai Jatuh Tempo`,
+        detail: 'Perlu konfirmasi tebus / perpanjang',
+        tone: 'rose',
+        actionLabel: 'Cek Gadai',
+        onClick: () => setActiveTab('gadai'),
+      });
+    }
+    if (readyServicesCount > 0) {
+      list.push({
+        id: 'srv_ready',
+        label: `${readyServicesCount} Service Siap Diambil`,
+        detail: 'Menunggu pengambilan & pelunasan',
+        tone: 'sky',
+        actionLabel: 'Lihat Service',
+        onClick: () => setActiveTab('service'),
+      });
+    }
+    if (activePrintQueueCount > 0) {
+      list.push({
+        id: 'print',
+        label: `${activePrintQueueCount} Order Cetak Aktif`,
+        detail: 'Masih dalam antrean / pengerjaan',
+        tone: 'teal',
+        actionLabel: 'Buka Percetakan',
+        onClick: () => setActiveTab('percetakan'),
+      });
+    }
+    if (lowStockProducts.length > 0) {
+      list.push({
+        id: 'stock',
+        label: `${lowStockProducts.length} Produk Stok Kritis`,
+        detail: 'Di bawah batas minimum',
+        tone: 'amber',
+        actionLabel: 'Kelola Stok',
+        onClick: () => setActiveTab('stok'),
+      });
+    }
+    if (unpaidDebtCount > 0) {
+      list.push({
+        id: 'debt',
+        label: `${unpaidDebtCount} Kasbon Belum Lunas`,
+        detail: `Total Rp ${unpaidDebtTotal.toLocaleString('id-ID')}`,
+        tone: 'rose',
+        actionLabel: 'Cek Piutang',
+        onClick: () => setActiveTab('hutang_retur'),
+      });
+    }
+    return list;
+  }, [
+    cartTotalCount,
+    overduePawnsCount,
+    readyServicesCount,
+    activePrintQueueCount,
+    lowStockProducts.length,
+    unpaidDebtCount,
+    unpaidDebtTotal,
+    setIsMasterCartModalOpen,
+    setActiveTab,
+  ]);
+
+  const todayUnifiedFeed = useMemo(() => {
+    interface FeedItem {
+      id: string;
+      division: 'kasir' | 'atm_mini' | 'ppob' | 'service' | 'percetakan' | 'gadai';
+      divisionLabel: string;
+      ref: string;
+      customer: string;
+      summary: string;
+      time: string;
+      amount: number;
+      status: string;
+      tab: string;
+    }
+
+    const extractClock = (raw?: string): string => {
+      if (!raw) return '-';
+      const m = raw.match(/(\d{1,2}[:.]\d{2})/);
+      return m ? m[1].replace('.', ':') : raw.slice(0, 10);
+    };
+
+    const items: FeedItem[] = [];
+
+    transactions.forEach((t) => {
+      if (extractFlexibleDateKey(t.date) !== todayKey) return;
+      items.push({
+        id: `pos-${t.id}`,
+        division: 'kasir',
+        divisionLabel: t.isMasterCart ? 'Keranjang Besar' : 'Kasir POS',
+        ref: t.invoiceNo,
+        customer: t.customerName || 'Pelanggan Umum',
+        summary: `${t.items.length} item (${t.paymentMethod})`,
+        time: extractClock(t.date),
+        amount: getRetailPortionOfPOS(t),
+        status: t.paymentMethod === 'hutang' ? 'Kasbon' : 'Lunas',
+        tab: 'kasir',
+      });
+    });
+
+    (atmMiniTransactions || []).forEach((a) => {
+      if (extractFlexibleDateKey(a.date) !== todayKey) return;
+      items.push({
+        id: `atm-${a.id}`,
+        division: 'atm_mini',
+        divisionLabel: 'ATM Mini',
+        ref: a.traceNo || a.approvalCode || a.id.slice(-6),
+        customer: a.customerName || 'Nasabah EDC',
+        summary: `${a.bankName} · Rp ${(a.nominal || 0).toLocaleString('id-ID')}`,
+        time: extractClock(a.date),
+        amount: a.counterFee || 0,
+        status: 'Tercatat',
+        tab: 'atm_mini',
+      });
+    });
+
+    (agencyTransactions || []).forEach((a) => {
+      if (extractFlexibleDateKey(a.date) !== todayKey) return;
+      items.push({
+        id: `ag-${a.id}`,
+        division: 'atm_mini',
+        divisionLabel: 'Agen Transfer',
+        ref: a.refNo,
+        customer: a.customerName || 'Pelanggan Agen',
+        summary: `${a.provider} · Rp ${(a.nominal || 0).toLocaleString('id-ID')}`,
+        time: extractClock(a.date),
+        amount: a.counterFee || 0,
+        status: 'Tercatat',
+        tab: 'atm_mini',
+      });
+    });
+
+    ppobTransactions.forEach((p) => {
+      if (extractFlexibleDateKey(p.date) !== todayKey) return;
+      items.push({
+        id: `ppob-${p.id}`,
+        division: 'ppob',
+        divisionLabel: 'Pulsa & PPOB',
+        ref: p.refNo || p.id.slice(-6),
+        customer: p.customerName || p.targetNumber,
+        summary: p.packageName,
+        time: extractClock(p.date),
+        amount: p.sellingPrice || 0,
+        status: 'Sukses',
+        tab: 'ppob',
+      });
+    });
+
+    services.forEach((s) => {
+      if (
+        extractFlexibleDateKey(s.dateIn) !== todayKey &&
+        extractFlexibleDateKey(s.dateCompleted) !== todayKey
+      )
+        return;
+      items.push({
+        id: `srv-${s.id}`,
+        division: 'service',
+        divisionLabel: 'Service HP',
+        ref: s.id,
+        customer: s.customerName,
+        summary: `${s.deviceModel} · ${s.problemDescription}`,
+        time: extractClock(s.dateCompleted || s.dateIn),
+        amount: s.status === 'diambil' ? s.totalCost : s.downPayment,
+        status: s.status,
+        tab: 'service',
+      });
+    });
+
+    (printOrders || []).forEach((o) => {
+      if (extractFlexibleDateKey(o.date) !== todayKey) return;
+      items.push({
+        id: `prt-${o.id}`,
+        division: 'percetakan',
+        divisionLabel: 'Percetakan',
+        ref: o.id,
+        customer: o.customerName || 'Pelanggan Umum',
+        summary: `${o.items.length} jenis cetak`,
+        time: extractClock(o.date),
+        amount: o.status === 'selesai' || o.status === 'diambil' ? o.totalAmount : o.downPayment,
+        status: o.status,
+        tab: 'percetakan',
+      });
+    });
+
+    (pawns || []).forEach((pw) => {
+      if (extractFlexibleDateKey(pw.date) !== todayKey) return;
+      items.push({
+        id: `pwn-${pw.id}`,
+        division: 'gadai',
+        divisionLabel: 'Gadai Barang',
+        ref: pw.pawnCode,
+        customer: pw.customerName,
+        summary: `${pw.itemName} (Pinj. Rp ${(pw.loanAmount || 0).toLocaleString('id-ID')})`,
+        time: extractClock(pw.date),
+        amount: pw.serviceFee || 0,
+        status: pw.status,
+        tab: 'gadai',
+      });
+    });
+
+    return items.sort((a, b) => b.time.localeCompare(a.time));
+  }, [
+    transactions,
+    atmMiniTransactions,
+    agencyTransactions,
+    ppobTransactions,
+    services,
+    printOrders,
+    pawns,
+    todayKey,
+  ]);
+
+  const filteredTodayFeed = useMemo(() => {
+    const q = feedSearch.trim().toLowerCase();
+    return todayUnifiedFeed.filter((item) => {
+      const okDiv = feedFilter === 'semua' || item.division === feedFilter;
+      if (!okDiv) return false;
+      if (!q) return true;
+      return (
+        item.customer.toLowerCase().includes(q) ||
+        item.ref.toLowerCase().includes(q) ||
+        item.summary.toLowerCase().includes(q) ||
+        item.divisionLabel.toLowerCase().includes(q)
+      );
+    });
+  }, [todayUnifiedFeed, feedFilter, feedSearch]);
+
   return (
-    <div className="flex-1 overflow-y-auto p-3 sm:p-5 md:p-6 bg-[#f8fafc] space-y-4 sm:space-y-5">
+    <div className="flex-1 overflow-y-auto p-3 sm:p-5 md:p-6 bg-[#f3f6f5] space-y-4 sm:space-y-5">
       {/* Real-Time Sync Toast Banner */}
       {lastSyncEvent && (
         <div className="bg-emerald-50 border border-emerald-300 rounded-xl p-3 flex items-center justify-between gap-3">
@@ -763,26 +1077,99 @@ export const DashboardView: React.FC = () => {
         </div>
       )}
 
-      {/* Top Quick-Action Header */}
-      <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        <div className="min-w-0">
-          <h2 className="text-base sm:text-lg font-extrabold text-slate-900 tracking-tight leading-tight">
-            Dashboard Bisnis &amp; Analitik
-          </h2>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Ringkasan omzet, trafik pelanggan, stok kritis &amp; audit likuiditas kas konter
-          </p>
+      {/* Executive Greeting Hero Banner (Themed & Engaging) */}
+      <div className={`${theme.heroBg} border ${theme.heroBorder} rounded-2xl p-5 sm:p-6 text-white shadow-sm`}>
+        <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
+          <div className="min-w-0 space-y-1.5">
+            <div className="text-xs text-white/80 font-medium flex flex-wrap items-center gap-x-2 gap-y-0.5">
+              <span>{liveTimeInfo.dateLabel || 'Hari ini'}</span>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono tabular-nums">{liveTimeInfo.timeLabel || '--:-- WIB'}</span>
+              <span aria-hidden="true">·</span>
+              <span>{shift.isOpen ? shift.shiftName : 'Kasir Belum Dibuka'}</span>
+            </div>
+            <h2 className="text-xl sm:text-2xl font-extrabold tracking-tight leading-tight text-balance">
+              {greetingText}, {shift.cashierName}
+            </h2>
+            <p className="text-xs sm:text-sm text-white/85 max-w-2xl">
+              Hari ini tercatat{' '}
+              <strong className="font-mono tabular-nums text-white">
+                {todaySummary.count} transaksi
+              </strong>{' '}
+              senilai{' '}
+              <strong className="font-mono tabular-nums text-amber-300">
+                Rp {todaySummary.sales.toLocaleString('id-ID')}
+              </strong>{' '}
+              ({dailyAchievement}% dari target harian).
+            </p>
+          </div>
+
+          <div className="flex flex-col sm:items-end gap-3 shrink-0">
+            {/* Compact Actions */}
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setActiveTab('kasir')}
+                className="px-4 py-2 min-h-[40px] bg-white hover:bg-amber-50 text-slate-900 rounded-xl text-xs font-extrabold transition flex items-center gap-1.5 cursor-pointer whitespace-nowrap shadow-xs active:scale-95"
+              >
+                <ShoppingCart className="w-4 h-4 text-teal-700" />
+                <span>Transaksi Baru</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsCashMutationModalOpen(true)}
+                className="px-3.5 py-2 min-h-[40px] bg-white/15 hover:bg-white/25 text-white border border-white/25 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer whitespace-nowrap active:scale-95"
+              >
+                <Wallet className="w-3.5 h-3.5 text-amber-300" />
+                <span>Catat Kas</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => openReportCenter()}
+                className="px-3.5 py-2 min-h-[40px] bg-white/15 hover:bg-white/25 text-white border border-white/25 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer whitespace-nowrap active:scale-95"
+              >
+                <FileText className="w-3.5 h-3.5 text-white" />
+                <span>Laporan PDF</span>
+              </button>
+            </div>
+
+            {/* Subtle Theme Switcher */}
+            <div className="flex items-center gap-2 text-[11px] text-white/80">
+              <span>Nuansa warna:</span>
+              <div className="flex items-center gap-1.5" role="group" aria-label="Pilih nuansa tampilan dashboard">
+                {THEME_PRESET_LIST.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => setThemeAccent(preset.id)}
+                    title={preset.label}
+                    aria-label={preset.label}
+                    className={`w-4 h-4 rounded-full transition cursor-pointer ${preset.swatch} ${
+                      preset.id === themeAccent
+                        ? 'ring-2 ring-white scale-110'
+                        : 'opacity-70 hover:opacity-100'
+                    }`}
+                  />
+                ))}
+              </div>
+            </div>
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => openReportCenter()}
-            className="px-3.5 min-h-[38px] bg-white hover:bg-slate-100 text-slate-900 border border-slate-300 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-          >
-            <FileText className="w-3.5 h-3.5 text-teal-700" />
-            <span>Laporan PDF</span>
-          </button>
+        {/* Daily Progress Bar */}
+        <div className="mt-4 pt-3 border-t border-white/15 flex flex-col sm:flex-row sm:items-center gap-2.5">
+          <span className="text-[11px] font-semibold text-white/85 whitespace-nowrap shrink-0">
+            Progres Target Harian (Rp {dailyTarget.toLocaleString('id-ID')})
+          </span>
+          <div className="flex-1 h-2 bg-black/25 rounded-full overflow-hidden">
+            <div
+              className="h-full bg-amber-300 rounded-full transition-all duration-300"
+              style={{ width: `${Math.min(100, dailyAchievement)}%` }}
+            />
+          </div>
+          <span className="text-xs font-mono font-bold text-amber-200 tabular-nums shrink-0">
+            {dailyAchievement}%
+          </span>
         </div>
       </div>
 
@@ -911,6 +1298,60 @@ export const DashboardView: React.FC = () => {
             </p>
           </div>
         </button>
+      </div>
+
+      {/* Pusat Pengingat Transaksi ("Jangan Sampai Terlewat") */}
+      <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Bell className="w-4 h-4 text-amber-600 shrink-0" />
+            <h3 className="text-sm font-extrabold text-slate-900">
+              Pusat Pengingat Transaksi
+            </h3>
+          </div>
+          <span className="text-xs text-slate-500 font-medium">
+            {pendingReminders.length > 0
+              ? `${pendingReminders.length} hal perlu dicek`
+              : 'Semua terpantau rapi'}
+          </span>
+        </div>
+
+        {pendingReminders.length === 0 ? (
+          <div className="flex items-center gap-2.5 py-2.5 px-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs font-semibold">
+            <CheckCircle className="w-4 h-4 text-emerald-600 shrink-0" />
+            <span>Semua transaksi, keranjang, stok, dan jatuh tempo saat ini sudah rapi — tidak ada yang terlewat.</span>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+            {pendingReminders.map((rem) => {
+              const toneClass =
+                rem.tone === 'rose'
+                  ? 'border-rose-200 bg-rose-50/60 hover:bg-rose-50 text-rose-950'
+                  : rem.tone === 'sky'
+                  ? 'border-sky-200 bg-sky-50/60 hover:bg-sky-50 text-sky-950'
+                  : rem.tone === 'teal'
+                  ? 'border-teal-200 bg-teal-50/60 hover:bg-teal-50 text-teal-950'
+                  : 'border-amber-200 bg-amber-50/60 hover:bg-amber-50 text-amber-950';
+              return (
+                <button
+                  key={rem.id}
+                  type="button"
+                  onClick={rem.onClick}
+                  className={`p-3 rounded-xl border transition text-left flex items-center justify-between gap-2 cursor-pointer ${toneClass}`}
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs font-extrabold truncate">{rem.label}</div>
+                    <div className="text-[11px] opacity-80 truncate">{rem.detail}</div>
+                  </div>
+                  <span className="inline-flex items-center gap-0.5 text-[11px] font-bold shrink-0 whitespace-nowrap">
+                    <span>{rem.actionLabel}</span>
+                    <ArrowRight className="w-3 h-3" />
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* 6 Revenue Pillars Breakdown */}
@@ -1049,8 +1490,9 @@ export const DashboardView: React.FC = () => {
         </div>
       </div>
 
-      {/* Unified Real-Data Performance & Volume Chart */}
-      <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-xs space-y-4">
+      {/* Dual Visualization Row: Bar Performance Chart + Division Share Donut */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-stretch">
+        <div className="xl:col-span-8 bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-xs space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3 border-b border-slate-100">
           <div className="flex items-center gap-2.5">
             <div className="w-8 h-8 rounded-xl bg-teal-50 text-teal-700 flex items-center justify-center shrink-0">
@@ -1303,11 +1745,12 @@ export const DashboardView: React.FC = () => {
                   <Bar dataKey="kasir" name="Kasir POS" stackId="vol" fill="#0d9488" maxBarSize={42} />
                   <Bar dataKey="atmMini" name="ATM & QRIS" stackId="vol" fill="#f59e0b" maxBarSize={42} />
                   <Bar dataKey="ppob" name="Pulsa & PPOB" stackId="vol" fill="#0284c7" maxBarSize={42} />
+                  <Bar dataKey="servisPrint" name="Servis & Cetak" stackId="vol" fill="#6366f1" maxBarSize={42} />
                   <Bar
-                    dataKey="servisPrint"
-                    name="Servis & Cetak"
+                    dataKey="gadai"
+                    name="Gadai Barang"
                     stackId="vol"
-                    fill="#6366f1"
+                    fill="#14b8a6"
                     radius={[4, 4, 0, 0]}
                     maxBarSize={42}
                   />
@@ -1335,6 +1778,196 @@ export const DashboardView: React.FC = () => {
             </BarChart>
           </ResponsiveContainer>
         </div>
+        </div>
+
+        {/* Division Revenue Share Donut Chart */}
+        <div className="xl:col-span-4 bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-xs flex flex-col justify-between space-y-3">
+          <div>
+            <h3 className="text-sm sm:text-base font-extrabold text-slate-900 leading-tight">
+              Komposisi Pendapatan Divisi
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Porsi kontribusi tiap layanan konter secara keseluruhan
+            </p>
+          </div>
+
+          {divisionShareData.length === 0 ? (
+            <div className="flex-1 flex flex-col items-center justify-center py-10 text-center text-xs text-slate-500 gap-2">
+              <BarChart3 className="w-8 h-8 text-slate-300" />
+              <span>Belum ada data pendapatan untuk ditampilkan.</span>
+              <button
+                type="button"
+                onClick={() => setActiveTab('kasir')}
+                className="px-3 py-1.5 rounded-lg bg-teal-700 text-white font-bold cursor-pointer"
+              >
+                Mulai Transaksi Pertama
+              </button>
+            </div>
+          ) : (
+            <>
+              <div className="relative w-full h-56 select-none">
+                <ResponsiveContainer width="100%" height="100%">
+                  <PieChart>
+                    <Pie
+                      data={divisionShareData}
+                      dataKey="value"
+                      nameKey="name"
+                      cx="50%"
+                      cy="50%"
+                      innerRadius={56}
+                      outerRadius={86}
+                      paddingAngle={2}
+                    >
+                      {divisionShareData.map((entry) => (
+                        <Cell key={entry.name} fill={entry.color} stroke="none" />
+                      ))}
+                    </Pie>
+                    <Tooltip
+                      formatter={(val: any) => `Rp ${Number(val).toLocaleString('id-ID')}`}
+                    />
+                  </PieChart>
+                </ResponsiveContainer>
+                <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none text-center px-4">
+                  <span className="text-[10px] font-semibold text-slate-500">Total Tercatat</span>
+                  <span className="text-xs font-extrabold text-slate-900 font-mono tabular-nums leading-tight">
+                    Rp {totalAllDivisionValue >= 1000000
+                      ? `${(totalAllDivisionValue / 1000000).toFixed(1)}Jt`
+                      : totalAllDivisionValue.toLocaleString('id-ID')}
+                  </span>
+                </div>
+              </div>
+
+              <div className="divide-y divide-slate-100 text-xs">
+                {divisionShareData.map((d) => {
+                  const pct =
+                    totalAllDivisionValue > 0
+                      ? Math.round((d.value / totalAllDivisionValue) * 100)
+                      : 0;
+                  return (
+                    <div key={d.name} className="py-1.5 flex items-center justify-between gap-2">
+                      <span className="flex items-center gap-2 min-w-0 text-slate-700 font-medium">
+                        <span
+                          className="w-2.5 h-2.5 rounded-sm shrink-0"
+                          style={{ backgroundColor: d.color }}
+                        />
+                        <span className="truncate">{d.name}</span>
+                      </span>
+                      <span className="font-mono tabular-nums text-slate-900 font-bold shrink-0">
+                        {pct}% · Rp {d.value.toLocaleString('id-ID')}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* Unified Today Transaction Feed (All Divisions) */}
+      <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-xs space-y-3">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-2.5 border-b border-slate-100">
+          <div>
+            <h3 className="text-sm sm:text-base font-extrabold text-slate-900">
+              Catatan Transaksi Hari Ini (Semua Divisi)
+            </h3>
+            <p className="text-xs text-slate-500">
+              {todayUnifiedFeed.length} transaksi tercatat hari ini lintas kasir, ATM mini, PPOB, service, cetak, dan gadai
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={feedSearch}
+                onChange={(e) => setFeedSearch(e.target.value)}
+                placeholder="Cari nama, nota, barang..."
+                className="pl-8 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-500 w-48 sm:w-56"
+              />
+            </div>
+            <div className="flex items-center gap-1 overflow-x-auto scrollbar-none bg-slate-100 p-1 rounded-lg">
+              {[
+                { id: 'semua', label: 'Semua' },
+                { id: 'kasir', label: 'Kasir' },
+                { id: 'atm_mini', label: 'ATM' },
+                { id: 'ppob', label: 'PPOB' },
+                { id: 'service', label: 'Service' },
+                { id: 'percetakan', label: 'Cetak' },
+                { id: 'gadai', label: 'Gadai' },
+              ].map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setFeedFilter(t.id)}
+                  className={`px-2 py-1 text-[11px] font-bold rounded-md transition cursor-pointer whitespace-nowrap shrink-0 ${
+                    feedFilter === t.id
+                      ? 'bg-white text-slate-900 shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        {filteredTodayFeed.length === 0 ? (
+          <div className="py-8 text-center text-xs text-slate-500 space-y-2">
+            <Clock className="w-7 h-7 text-slate-300 mx-auto" />
+            <p>
+              {feedSearch || feedFilter !== 'semua'
+                ? 'Tidak ada transaksi hari ini yang cocok dengan filter.'
+                : 'Belum ada transaksi tercatat hari ini.'}
+            </p>
+          </div>
+        ) : (
+          <div className="overflow-x-auto max-h-72">
+            <table className="w-full min-w-[680px] text-xs text-left">
+              <thead className="bg-slate-50 text-slate-600 font-semibold text-[11px] border-b border-slate-200 sticky top-0">
+                <tr>
+                  <th className="py-2 px-3">Waktu</th>
+                  <th className="py-2 px-3">Divisi &amp; Referensi</th>
+                  <th className="py-2 px-3">Pelanggan</th>
+                  <th className="py-2 px-3">Rincian</th>
+                  <th className="py-2 px-3">Status</th>
+                  <th className="py-2 px-3 text-right">Nilai</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {filteredTodayFeed.slice(0, 40).map((item) => (
+                  <tr
+                    key={item.id}
+                    onClick={() => setActiveTab(item.tab)}
+                    className="hover:bg-slate-50 cursor-pointer transition"
+                  >
+                    <td className="py-2 px-3 font-mono tabular-nums text-slate-600 whitespace-nowrap">
+                      {item.time}
+                    </td>
+                    <td className="py-2 px-3 whitespace-nowrap">
+                      <span className="font-semibold text-slate-900">{item.divisionLabel}</span>
+                      <span className="text-slate-400"> · </span>
+                      <span className="font-mono text-[11px] text-slate-500">{item.ref}</span>
+                    </td>
+                    <td className="py-2 px-3 font-semibold text-slate-800 max-w-[160px] truncate">
+                      {item.customer}
+                    </td>
+                    <td className="py-2 px-3 text-slate-600 max-w-[220px] truncate">
+                      {item.summary}
+                    </td>
+                    <td className="py-2 px-3 text-slate-700 capitalize whitespace-nowrap">
+                      {item.status.replace(/_/g, ' ')}
+                    </td>
+                    <td className="py-2 px-3 text-right font-mono font-bold text-slate-900 tabular-nums whitespace-nowrap">
+                      Rp {item.amount.toLocaleString('id-ID')}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
 
       {/* Customer Traffic Analytics (1 Hari · 1 Minggu · 1 Bulan) */}
@@ -1950,7 +2583,7 @@ export const DashboardView: React.FC = () => {
                 })
               ) : (
                 <tr>
-                  <td colSpan={6} className="py-6 text-center text-slate-400">
+                  <td colSpan={7} className="py-6 text-center text-slate-400">
                     Belum ada riwayat penutupan shift kasir.
                   </td>
                 </tr>

@@ -69,6 +69,7 @@ import {
   calculateTieredPricing,
   serializePriceTiersText,
 } from '../utils/tieredPricing';
+import { ThemeAccentId, isThemeAccentId } from '../utils/themePresets';
 import {
   buildAtmMiniCreatedLog,
   buildPpobCreatedLog,
@@ -539,15 +540,64 @@ interface POSContextType {
   setIsReportModalOpen: (open: boolean) => void;
   reportInitialSections: ReportSectionId[] | null;
   openReportCenter: (sections?: ReportSectionId[]) => void;
+
+  // UI Theme Accent & Storage Safety Notice
+  themeAccent: ThemeAccentId;
+  setThemeAccent: (accent: ThemeAccentId) => void;
+  storageWarning: string;
+  clearStorageWarning: () => void;
 }
 
 const POSContext = createContext<POSContextType | undefined>(undefined);
 
+function safeReadJSON<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw);
+    return parsed as T;
+  } catch {
+    return fallback;
+  }
+}
+
 export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  // Load states with localStorage caching
+  // Load states with safe localStorage caching
   const [activeTab, setActiveTab] = useState<string>('kasir');
   const [selectedCategory, setSelectedCategory] = useState<ProductCategory>('Semua');
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [storageWarning, setStorageWarning] = useState<string>('');
+  const clearStorageWarning = () => setStorageWarning('');
+
+  const safeWriteJSON = useCallback((key: string, value: unknown) => {
+    try {
+      localStorage.setItem(key, JSON.stringify(value));
+    } catch (err) {
+      console.error(`Gagal menyimpan ${key}:`, err);
+      setStorageWarning(
+        'Penyimpanan browser hampir penuh! Segera unduh Backup JSON di menu Sistem & Database agar transaksi tidak terlewat.'
+      );
+    }
+  }, []);
+
+  const [themeAccent, setThemeAccentState] = useState<ThemeAccentId>(() => {
+    try {
+      const saved = localStorage.getItem('jufat_theme_accent');
+      if (isThemeAccentId(saved)) return saved;
+    } catch {
+      // ignore
+    }
+    return 'emerald';
+  });
+
+  const setThemeAccent = useCallback((accent: ThemeAccentId) => {
+    setThemeAccentState(accent);
+    try {
+      localStorage.setItem('jufat_theme_accent', accent);
+    } catch {
+      // ignore
+    }
+  }, []);
 
   const [categories, setCategories] = useState<string[]>(() => {
     const saved = localStorage.getItem('jufat_categories');
@@ -577,21 +627,24 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return INITIAL_PRODUCTS;
   });
 
-  const [cart, setCart] = useState<CartItem[]>([]);
+  const [cart, setCart] = useState<CartItem[]>(() => {
+    const saved = safeReadJSON<CartItem[]>('jufat_cart', []);
+    return Array.isArray(saved) ? saved : [];
+  });
 
   const [transactions, setTransactions] = useState<POSTransaction[]>(() => {
-    const saved = localStorage.getItem('jufat_transactions');
-    return saved ? JSON.parse(saved) : [];
+    const saved = safeReadJSON<POSTransaction[]>('jufat_transactions', []);
+    return Array.isArray(saved) ? saved : [];
   });
 
   const [agencyTransactions, setAgencyTransactions] = useState<AgencyTransaction[]>(() => {
-    const saved = localStorage.getItem('jufat_agency_txs');
-    return saved ? JSON.parse(saved) : INITIAL_AGENCY_TXS;
+    const saved = safeReadJSON<AgencyTransaction[]>('jufat_agency_txs', INITIAL_AGENCY_TXS);
+    return Array.isArray(saved) ? saved : INITIAL_AGENCY_TXS;
   });
 
   const [atmMiniTransactions, setAtmMiniTransactions] = useState<AtmMiniTransaction[]>(() => {
-    const saved = localStorage.getItem('jufat_atm_mini_txs');
-    return saved ? JSON.parse(saved) : INITIAL_ATM_MINI_TXS;
+    const saved = safeReadJSON<AtmMiniTransaction[]>('jufat_atm_mini_txs', INITIAL_ATM_MINI_TXS);
+    return Array.isArray(saved) ? saved : INITIAL_ATM_MINI_TXS;
   });
 
   const [ppobPackages, setPpobPackages] = useState<PPOBPackage[]>(() => {
@@ -651,13 +704,13 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   });
 
   const [services, setServices] = useState<ServiceTicket[]>(() => {
-    const saved = localStorage.getItem('jufat_services');
-    return saved ? JSON.parse(saved) : INITIAL_SERVICES;
+    const saved = safeReadJSON<ServiceTicket[]>('jufat_services', INITIAL_SERVICES);
+    return Array.isArray(saved) ? saved : INITIAL_SERVICES;
   });
 
   const [printOrders, setPrintOrders] = useState<PrintOrder[]>(() => {
-    const saved = localStorage.getItem('jufat_print_orders');
-    return saved ? JSON.parse(saved) : INITIAL_PRINT_ORDERS;
+    const saved = safeReadJSON<PrintOrder[]>('jufat_print_orders', INITIAL_PRINT_ORDERS);
+    return Array.isArray(saved) ? saved : INITIAL_PRINT_ORDERS;
   });
 
   const [printServices, setPrintServices] = useState<PrintServiceItem[]>(() => {
@@ -699,8 +752,8 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   });
 
   const [debts, setDebts] = useState<DebtRecord[]>(() => {
-    const saved = localStorage.getItem('jufat_debts');
-    return saved ? JSON.parse(saved) : INITIAL_DEBTS;
+    const saved = safeReadJSON<DebtRecord[]>('jufat_debts', INITIAL_DEBTS);
+    return Array.isArray(saved) ? saved : INITIAL_DEBTS;
   });
 
   const [archivedDebts, setArchivedDebts] = useState<DebtRecord[]>(() => {
@@ -888,64 +941,72 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [storeProfile]);
   useEffect(() => {
-    localStorage.setItem('jufat_products', JSON.stringify(products));
-  }, [products]);
+    safeWriteJSON('jufat_products', products);
+  }, [products, safeWriteJSON]);
 
   useEffect(() => {
-    localStorage.setItem('jufat_categories', JSON.stringify(categories));
-  }, [categories]);
+    safeWriteJSON('jufat_cart', cart);
+  }, [cart, safeWriteJSON]);
+
+  // Warn before closing/reloading browser tab if unpaid items remain in cart
+  useEffect(() => {
+    if (cart.length === 0) return;
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = 'Masih ada item di keranjang kasir yang belum dibayar.';
+      return e.returnValue;
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [cart.length]);
 
   useEffect(() => {
-    localStorage.setItem('jufat_transactions', JSON.stringify(transactions));
-  }, [transactions]);
+    safeWriteJSON('jufat_categories', categories);
+  }, [categories, safeWriteJSON]);
 
   useEffect(() => {
-    localStorage.setItem('jufat_agency_txs', JSON.stringify(agencyTransactions));
-  }, [agencyTransactions]);
+    safeWriteJSON('jufat_transactions', transactions);
+  }, [transactions, safeWriteJSON]);
 
   useEffect(() => {
-    localStorage.setItem('jufat_atm_mini_txs', JSON.stringify(atmMiniTransactions));
-  }, [atmMiniTransactions]);
+    safeWriteJSON('jufat_agency_txs', agencyTransactions);
+  }, [agencyTransactions, safeWriteJSON]);
 
   useEffect(() => {
-    localStorage.setItem('jufat_ppob_packages', JSON.stringify(ppobPackages));
-  }, [ppobPackages]);
+    safeWriteJSON('jufat_atm_mini_txs', atmMiniTransactions);
+  }, [atmMiniTransactions, safeWriteJSON]);
 
   useEffect(() => {
-    localStorage.setItem('jufat_ppob_txs', JSON.stringify(ppobTransactions));
-  }, [ppobTransactions]);
+    safeWriteJSON('jufat_ppob_packages', ppobPackages);
+  }, [ppobPackages, safeWriteJSON]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem('jufat_tx_activity_logs', JSON.stringify(txActivityLogs.slice(0, 1000)));
-    } catch {
-      // ignore
-    }
-  }, [txActivityLogs]);
+    safeWriteJSON('jufat_ppob_txs', ppobTransactions);
+  }, [ppobTransactions, safeWriteJSON]);
 
   useEffect(() => {
-    localStorage.setItem('jufat_services', JSON.stringify(services));
-  }, [services]);
+    safeWriteJSON('jufat_tx_activity_logs', txActivityLogs.slice(0, 1000));
+  }, [txActivityLogs, safeWriteJSON]);
 
   useEffect(() => {
-    localStorage.setItem('jufat_print_orders', JSON.stringify(printOrders));
-  }, [printOrders]);
+    safeWriteJSON('jufat_services', services);
+  }, [services, safeWriteJSON]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem('jufat_print_services', JSON.stringify(printServices));
-    } catch (e) {
-      console.error(e);
-    }
-  }, [printServices]);
+    safeWriteJSON('jufat_print_orders', printOrders);
+  }, [printOrders, safeWriteJSON]);
 
   useEffect(() => {
-    localStorage.setItem('jufat_mutations', JSON.stringify(mutations));
-  }, [mutations]);
+    safeWriteJSON('jufat_print_services', printServices);
+  }, [printServices, safeWriteJSON]);
 
   useEffect(() => {
-    localStorage.setItem('jufat_debts', JSON.stringify(debts));
-  }, [debts]);
+    safeWriteJSON('jufat_mutations', mutations);
+  }, [mutations, safeWriteJSON]);
+
+  useEffect(() => {
+    safeWriteJSON('jufat_debts', debts);
+  }, [debts, safeWriteJSON]);
 
   useEffect(() => {
     try {
@@ -988,20 +1049,16 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [runPaidDebtAutoArchive]);
 
   useEffect(() => {
-    localStorage.setItem('jufat_returns', JSON.stringify(returns));
-  }, [returns]);
+    safeWriteJSON('jufat_returns', returns);
+  }, [returns, safeWriteJSON]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem('jufat_pawns', JSON.stringify(pawns));
-    } catch (e) {
-      console.error(e);
-    }
-  }, [pawns]);
+    safeWriteJSON('jufat_pawns', pawns);
+  }, [pawns, safeWriteJSON]);
 
   useEffect(() => {
-    localStorage.setItem('jufat_shift', JSON.stringify(shift));
-  }, [shift]);
+    safeWriteJSON('jufat_shift', shift);
+  }, [shift, safeWriteJSON]);
 
   // =========================================================================
   // AUTOMATIC TRANSACTION CAPTURE STATE (SeaBank, QRIS, E-Wallet, PPOB)
@@ -4503,6 +4560,9 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       pawns,
       shift,
       shiftHistory,
+      digitalBalance,
+      cashierProfiles,
+      standardDrawerCash,
     };
     const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -4538,6 +4598,13 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (data.pawns) setPawns(data.pawns);
       if (data.shift) setShift(data.shift);
       if (data.shiftHistory) setShiftHistory(data.shiftHistory);
+      if (typeof data.digitalBalance === 'number' && Number.isFinite(data.digitalBalance)) {
+        setDigitalBalance(Math.max(0, Math.round(data.digitalBalance)));
+      }
+      if (data.cashierProfiles) setCashierProfiles(data.cashierProfiles);
+      if (typeof data.standardDrawerCash === 'number' && Number.isFinite(data.standardDrawerCash)) {
+        setStandardDrawerCashState(Math.max(0, Math.round(data.standardDrawerCash)));
+      }
       return true;
     } catch {
       return false;
@@ -4563,7 +4630,10 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setArchivedDebts([]);
     setReturns(INITIAL_RETURNS);
     setPawns([]);
+    setTxActivityLogs([]);
     setShift(INITIAL_SHIFT);
+    setShiftHistory(INITIAL_SHIFT_HISTORY);
+    setDigitalBalance(0);
     setStoreProfile(INITIAL_STORE_PROFILE);
   };
 
@@ -4591,6 +4661,9 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       pawns,
       shift,
       shiftHistory,
+      digitalBalance,
+      cashierProfiles,
+      standardDrawerCash,
     };
   };
 
@@ -4672,7 +4745,29 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       if (data.shiftHistory) {
         setShiftHistory(data.shiftHistory);
-        localStorage.setItem('jufat_shift_history', JSON.stringify(data.shiftHistory));
+        safeWriteJSON('jufat_shift_history', data.shiftHistory);
+      }
+      if (typeof data.digitalBalance === 'number' && Number.isFinite(data.digitalBalance)) {
+        const cleanBal = Math.max(0, Math.round(data.digitalBalance));
+        setDigitalBalance(cleanBal);
+        try {
+          localStorage.setItem('jufat_digital_operational_balance', cleanBal.toString());
+        } catch {
+          // ignore
+        }
+      }
+      if (data.cashierProfiles) {
+        setCashierProfiles(data.cashierProfiles);
+        safeWriteJSON('jufat_cashier_profiles', data.cashierProfiles);
+      }
+      if (typeof data.standardDrawerCash === 'number' && Number.isFinite(data.standardDrawerCash)) {
+        const cleanStd = Math.max(0, Math.round(data.standardDrawerCash));
+        setStandardDrawerCashState(cleanStd);
+        try {
+          localStorage.setItem('jufat_standard_drawer_cash', cleanStd.toString());
+        } catch {
+          // ignore
+        }
       }
       const now = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
       setLastSavedTime(now);
@@ -4822,14 +4917,55 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, []);
 
-  // Periodic Auto-Sync Effect (every 30 seconds when enabled and code is active)
+  // Comprehensive Auto-Sync: debounced push whenever ANY division transaction changes + periodic safety sync + online/focus flush
+  useEffect(() => {
+    if (!isAutoSyncEnabled || !syncCode) return;
+    const debounceTimer = setTimeout(() => {
+      pushDataToCloud(syncCode).catch(() => {});
+    }, 3000);
+    return () => clearTimeout(debounceTimer);
+  }, [
+    isAutoSyncEnabled,
+    syncCode,
+    storeProfile,
+    products,
+    categories,
+    transactions,
+    agencyTransactions,
+    atmMiniTransactions,
+    ppobPackages,
+    ppobTransactions,
+    services,
+    printOrders,
+    printServices,
+    mutations,
+    debts,
+    archivedDebts,
+    returns,
+    pawns,
+    shift,
+    shiftHistory,
+    digitalBalance,
+  ]);
+
   useEffect(() => {
     if (!isAutoSyncEnabled || !syncCode) return;
     const interval = setInterval(() => {
       pushDataToCloud(syncCode).catch(() => {});
-    }, 30000);
-    return () => clearInterval(interval);
-  }, [isAutoSyncEnabled, syncCode, products, transactions, mutations, debts, archivedDebts, services, pawns]);
+    }, 45000);
+    const flushSync = () => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        pushDataToCloud(syncCode).catch(() => {});
+      }
+    };
+    window.addEventListener('online', flushSync);
+    document.addEventListener('visibilitychange', flushSync);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener('online', flushSync);
+      document.removeEventListener('visibilitychange', flushSync);
+    };
+  }, [isAutoSyncEnabled, syncCode]);
 
   // =========================================================================
   // AUTOMATIC TRANSACTION CAPTURE ENGINE (Gmail + HP Notification Webhook)
@@ -5536,6 +5672,10 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setIsReportModalOpen,
         reportInitialSections,
         openReportCenter,
+        themeAccent,
+        setThemeAccent,
+        storageWarning,
+        clearStorageWarning,
       }}
     >
       {children}

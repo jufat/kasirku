@@ -21,6 +21,7 @@ import {
   Landmark,
 } from 'lucide-react';
 import { usePOS } from '../context/POSContext';
+import { THEME_PRESETS, THEME_PRESET_LIST } from '../utils/themePresets';
 
 export const Sidebar: React.FC = () => {
   const {
@@ -40,7 +41,12 @@ export const Sidebar: React.FC = () => {
     printOrders,
     pawns,
     openReportCenter,
+    themeAccent,
+    setThemeAccent,
   } = usePOS();
+
+  const theme = THEME_PRESETS[themeAccent] || THEME_PRESETS.emerald;
+  const todayStr = new Date().toISOString().slice(0, 10);
 
   const lowStockCount = products.filter((p) => p.stock <= p.minStock).length;
   const activePrintOrdersCount = printOrders.filter(
@@ -48,6 +54,9 @@ export const Sidebar: React.FC = () => {
   ).length;
   const activePawnsCount = pawns.filter(
     (p) => p.status === 'aktif' || p.status === 'diperpanjang'
+  ).length;
+  const overduePawnsCount = pawns.filter(
+    (p) => (p.status === 'aktif' || p.status === 'diperpanjang') && p.dueDate && p.dueDate <= todayStr
   ).length;
 
   const operationalNav = [
@@ -89,8 +98,16 @@ export const Sidebar: React.FC = () => {
       name: 'Gadai Barang',
       icon: Landmark,
       sublabel: 'Pinjaman, Jasa & Tebus',
-      badge: activePawnsCount > 0 ? `${activePawnsCount}` : undefined,
-      badgeColor: 'bg-amber-300 text-amber-950 font-extrabold',
+      badge:
+        overduePawnsCount > 0
+          ? `${overduePawnsCount} Tempo`
+          : activePawnsCount > 0
+          ? `${activePawnsCount}`
+          : undefined,
+      badgeColor:
+        overduePawnsCount > 0
+          ? 'bg-rose-500 text-white font-extrabold'
+          : 'bg-amber-300 text-amber-950 font-extrabold',
     },
   ];
 
@@ -372,8 +389,31 @@ export const Sidebar: React.FC = () => {
         </div>
       </div>
 
-      {/* Footer Sidebar: User Account & Shift Control */}
+      {/* Footer Sidebar: Theme Swatches, User Account & Shift Control */}
       <div className="p-3 border-t border-white/15 bg-black/20 space-y-2.5">
+        <div className="flex items-center justify-between gap-2 pb-2 border-b border-white/10">
+          <span className="text-[11px] font-semibold text-white/80">Nuansa</span>
+          <div className="flex items-center gap-1.5" role="group" aria-label="Pilih nuansa warna tampilan">
+            {THEME_PRESET_LIST.map((preset) => {
+              const selected = preset.id === themeAccent;
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() => setThemeAccent(preset.id)}
+                  title={preset.label}
+                  aria-label={`Nuansa ${preset.label}`}
+                  className={`w-5 h-5 rounded-full transition cursor-pointer ${preset.swatch} ${
+                    selected
+                      ? 'ring-2 ring-white ring-offset-1 ring-offset-black/30 scale-110'
+                      : 'opacity-70 hover:opacity-100'
+                  }`}
+                />
+              );
+            })}
+          </div>
+        </div>
+
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-8 h-8 rounded-full bg-white/20 border border-white/30 flex items-center justify-center shrink-0">
@@ -390,7 +430,7 @@ export const Sidebar: React.FC = () => {
                   </span>
                 )}
               </div>
-              <p className="text-[10px] text-teal-200 font-mono truncate">
+              <p className="text-[10px] text-white/75 font-mono truncate">
                 {shift.cashierEmail}
               </p>
             </div>
@@ -419,11 +459,8 @@ export const Sidebar: React.FC = () => {
         {shift.isOpen ? (
           <div className="pt-2 border-t border-white/10 flex items-center justify-between gap-2">
             <div className="text-[11px] leading-tight min-w-0">
-              <div className="text-teal-100 font-semibold flex items-center gap-1.5">
-                <span className="w-2 h-2 rounded-full bg-emerald-300 inline-block shrink-0" />
-                <span className="truncate">{shift.shiftName}</span>
-              </div>
-              <div className="text-[10px] text-teal-200/80 font-mono">
+              <div className="text-white/95 font-semibold truncate">{shift.shiftName}</div>
+              <div className="text-[10px] text-white/70 font-mono">
                 Buka: {shift.startTime}
               </div>
             </div>
@@ -444,11 +481,8 @@ export const Sidebar: React.FC = () => {
         ) : (
           <div className="pt-2 border-t border-white/10 space-y-2">
             <div className="flex items-center justify-between text-[11px]">
-              <div className="text-amber-300 font-extrabold flex items-center gap-1.5">
-                <span className="w-2 h-2 rounded-full bg-rose-400 inline-block" />
-                <span>KASIR TUTUP</span>
-              </div>
-              <span className="text-[10px] text-teal-200 font-mono">
+              <span className="text-amber-300 font-extrabold">Kasir Tutup</span>
+              <span className="text-[10px] text-white/75 font-mono">
                 {shift.closedAt || 'Standby'}
               </span>
             </div>
@@ -474,7 +508,7 @@ export const Sidebar: React.FC = () => {
   return (
     <>
       {/* Desktop Persistent Sidebar */}
-      <aside className="hidden md:flex w-64 bg-gradient-to-b from-[#0d9488] via-[#059669] to-[#047857] text-white flex-col justify-between h-dvh shrink-0 border-r border-teal-600/40 select-none shadow-xl z-20">
+      <aside className={`hidden md:flex w-64 ${theme.sidebarBg} text-white flex-col justify-between h-dvh shrink-0 border-r ${theme.sidebarBorder} select-none shadow-xl z-20 transition-colors duration-200`}>
         {renderContent(false)}
       </aside>
 
@@ -485,7 +519,7 @@ export const Sidebar: React.FC = () => {
             onClick={() => setIsMobileSidebarOpen(false)}
             className="fixed inset-0 bg-black/60 backdrop-blur-xs transition-opacity animate-in fade-in duration-200"
           />
-          <aside className="relative w-72 max-w-[85vw] bg-gradient-to-b from-[#0d9488] via-[#059669] to-[#047857] text-white flex flex-col justify-between h-full shadow-2xl z-10 animate-in slide-in-from-left duration-200 select-none">
+          <aside className={`relative w-72 max-w-[85vw] ${theme.sidebarBg} text-white flex flex-col justify-between h-full shadow-2xl z-10 animate-in slide-in-from-left duration-200 select-none`}>
             {renderContent(true)}
           </aside>
         </div>
