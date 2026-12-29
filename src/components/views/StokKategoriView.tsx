@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import {
   Package,
   Plus,
@@ -19,6 +19,7 @@ import {
   ChevronDown,
   Calculator,
   FileText,
+  ArrowUpDown,
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { usePOS } from '../../context/POSContext';
@@ -61,6 +62,23 @@ export const StokKategoriView: React.FC = () => {
   const [selectedCat, setSelectedCat] = useState<string>('Semua');
   const [stockStatusFilter, setStockStatusFilter] = useState<'all' | 'needs_restock' | 'out_of_stock' | 'low_stock' | 'safe'>('all');
   const [search, setSearch] = useState('');
+  const [sortBy, setSortBy] = useState<'default' | 'name_asc' | 'name_desc' | 'category_asc' | 'category_desc'>(() => {
+    try {
+      const saved = localStorage.getItem('jufat_stock_sort_mode');
+      if (
+        saved === 'default' ||
+        saved === 'name_asc' ||
+        saved === 'name_desc' ||
+        saved === 'category_asc' ||
+        saved === 'category_desc'
+      ) {
+        return saved;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return 'default';
+  });
   const [showSummaryCards, setShowSummaryCards] = useState<boolean>(true);
   const [stockActivityBanner, setStockActivityBanner] = useState<{
     title: string;
@@ -144,29 +162,60 @@ export const StokKategoriView: React.FC = () => {
     (p) => (Number(p.stock) || 0) > (Number(p.minStock) || 0)
   );
 
-  // Filtered Products
-  const filteredProducts = products.filter((p) => {
-    const stockNum = Math.max(0, Number(p.stock) || 0);
-    const minNum = Math.max(0, Number(p.minStock) || 0);
-    const matchesCat = selectedCat === 'Semua' || p.category === selectedCat;
-    const matchesSearch =
-      p.name.toLowerCase().includes(search.toLowerCase()) ||
-      p.sku.toLowerCase().includes(search.toLowerCase()) ||
-      (p.barcode && p.barcode.includes(search));
-
-    let matchesStockStatus = true;
-    if (stockStatusFilter === 'needs_restock') {
-      matchesStockStatus = stockNum <= minNum;
-    } else if (stockStatusFilter === 'out_of_stock') {
-      matchesStockStatus = stockNum <= 0;
-    } else if (stockStatusFilter === 'low_stock') {
-      matchesStockStatus = stockNum > 0 && stockNum <= minNum;
-    } else if (stockStatusFilter === 'safe') {
-      matchesStockStatus = stockNum > minNum;
+  // Persist sort choice
+  useEffect(() => {
+    try {
+      localStorage.setItem('jufat_stock_sort_mode', sortBy);
+    } catch {
+      // ignore storage errors
     }
+  }, [sortBy]);
 
-    return matchesCat && matchesSearch && matchesStockStatus;
-  });
+  // Filtered & Sorted Products
+  const filteredProducts = React.useMemo(() => {
+    const filtered = products.filter((p) => {
+      const stockNum = Math.max(0, Number(p.stock) || 0);
+      const minNum = Math.max(0, Number(p.minStock) || 0);
+      const matchesCat = selectedCat === 'Semua' || p.category === selectedCat;
+      const matchesSearch =
+        p.name.toLowerCase().includes(search.toLowerCase()) ||
+        p.sku.toLowerCase().includes(search.toLowerCase()) ||
+        (p.barcode && p.barcode.includes(search));
+
+      let matchesStockStatus = true;
+      if (stockStatusFilter === 'needs_restock') {
+        matchesStockStatus = stockNum <= minNum;
+      } else if (stockStatusFilter === 'out_of_stock') {
+        matchesStockStatus = stockNum <= 0;
+      } else if (stockStatusFilter === 'low_stock') {
+        matchesStockStatus = stockNum > 0 && stockNum <= minNum;
+      } else if (stockStatusFilter === 'safe') {
+        matchesStockStatus = stockNum > minNum;
+      }
+
+      return matchesCat && matchesSearch && matchesStockStatus;
+    });
+
+    if (sortBy === 'default') return filtered;
+
+    const compareText = (a: string, b: string) =>
+      a.localeCompare(b, 'id', { sensitivity: 'base', numeric: true });
+
+    return [...filtered].sort((a, b) => {
+      if (sortBy === 'name_asc') {
+        return compareText(a.name, b.name);
+      }
+      if (sortBy === 'name_desc') {
+        return compareText(b.name, a.name);
+      }
+      if (sortBy === 'category_asc') {
+        const catDiff = compareText(a.category || '', b.category || '');
+        return catDiff !== 0 ? catDiff : compareText(a.name, b.name);
+      }
+      const catDiff = compareText(b.category || '', a.category || '');
+      return catDiff !== 0 ? catDiff : compareText(a.name, b.name);
+    });
+  }, [products, selectedCat, search, stockStatusFilter, sortBy]);
 
   const filteredValuation = React.useMemo(
     () => computeStockValuation(filteredProducts),
@@ -195,15 +244,34 @@ export const StokKategoriView: React.FC = () => {
     const res = deduplicateTwinProducts();
     if (res.removedDuplicateCount > 0) {
       setStockActivityBanner({
-        title: `${res.removedDuplicateCount} produk kembar digabung menjadi satu`,
-        detail: `Produk tergabung: ${res.mergedNames.slice(0, 3).join(', ')}${
+        title: `${res.removedDuplicateCount} nama produk sama berhasil dihapus`,
+        detail: `Produk dirapikan: ${res.mergedNames.slice(0, 3).join(', ')}${
           res.mergedNames.length > 3 ? ` (+${res.mergedNames.length - 3} lainnya)` : ''
         }`,
         assetHppDelta: 0,
         revenueDelta: 0,
+        mergedNotice: 'Stok dari nama produk duplikat tetap aman digabung ke satu data.',
       });
     }
   };
+
+  // Auto-remove duplicate product names whenever detected
+  useEffect(() => {
+    if (duplicateTwinCount > 0) {
+      const res = deduplicateTwinProducts();
+      if (res.removedDuplicateCount > 0) {
+        setStockActivityBanner({
+          title: `${res.removedDuplicateCount} nama produk sama otomatis dihapus`,
+          detail: `Produk dirapikan: ${res.mergedNames.slice(0, 3).join(', ')}${
+            res.mergedNames.length > 3 ? ` (+${res.mergedNames.length - 3} lainnya)` : ''
+          }`,
+          assetHppDelta: 0,
+          revenueDelta: 0,
+          mergedNotice: 'Duplikat dibersihkan otomatis dan stok tetap aman digabung ke satu baris.',
+        });
+      }
+    }
+  }, [duplicateTwinCount, deduplicateTwinProducts]);
 
   const handleRecalculateAssets = () => {
     const audit = recalculateProductCatalog();
@@ -377,6 +445,12 @@ export const StokKategoriView: React.FC = () => {
     if (editingProduct) {
       const prevAsset = editingProduct.stock * editingProduct.hpp;
       const prevRev = editingProduct.stock * editingProduct.price;
+      const matchedOtherIdx = findMatchingProductIndex(
+        products,
+        { name, sku, barcode },
+        editingProduct.id
+      );
+      const matchedOther = matchedOtherIdx >= 0 ? products[matchedOtherIdx] : null;
       updateProduct({
         ...editingProduct,
         name,
@@ -391,10 +465,15 @@ export const StokKategoriView: React.FC = () => {
         unit,
       });
       setStockActivityBanner({
-        title: `Data Produk Diperbarui: ${name.trim()}`,
+        title: matchedOther
+          ? `Produk Diperbarui & Duplikat Dihapus: ${name.trim()}`
+          : `Data Produk Diperbarui: ${name.trim()}`,
         detail: `Stok ${stock} ${unit} · HPP Rp ${hpp.toLocaleString('id-ID')} · Harga Jual Rp ${price.toLocaleString('id-ID')}`,
         assetHppDelta: stock * hpp - prevAsset,
         revenueDelta: stock * price - prevRev,
+        mergedNotice: matchedOther
+          ? `Nama produk yang sama ("${matchedOther.name}") otomatis dihapus dan stok digabung.`
+          : undefined,
       });
     } else {
       const res = addProduct(
@@ -593,9 +672,9 @@ export const StokKategoriView: React.FC = () => {
               type="button"
               onClick={handleMergeTwinsNow}
               className="px-3 min-h-[36px] text-xs font-bold bg-violet-600 hover:bg-violet-500 text-white rounded-lg shadow-xs flex items-center gap-1.5 transition cursor-pointer active:scale-95 whitespace-nowrap shrink-0"
-              title="Gabungkan produk dengan nama/SKU/barcode sama menjadi satu"
+              title="Hapus produk dengan nama/SKU/barcode yang sama (stok tetap digabung)"
             >
-              <span>Gabung Kembar ({duplicateTwinCount})</span>
+              <span>Hapus Nama Sama ({duplicateTwinCount})</span>
             </button>
           )}
 
@@ -910,9 +989,9 @@ export const StokKategoriView: React.FC = () => {
           </div>
         </div>
 
-        {/* Row 2: Category Tabs & Result Counter */}
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-1 max-w-full scrollbar-none">
+        {/* Row 2: Category Tabs, Sort Control & Result Counter */}
+        <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-1 max-w-full scrollbar-none min-w-0 flex-1">
             <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider shrink-0 mr-1">
               Kategori:
             </span>
@@ -946,8 +1025,27 @@ export const StokKategoriView: React.FC = () => {
             })}
           </div>
 
-          <div className="hidden sm:block text-[10px] font-semibold text-slate-500 shrink-0">
-            {filteredProducts.length} barang cocok
+          <div className="flex items-center gap-2 shrink-0 w-full sm:w-auto justify-between sm:justify-end">
+            <label className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-600 shrink-0">
+              <ArrowUpDown className="w-3.5 h-3.5 text-teal-700 shrink-0" />
+              <span className="whitespace-nowrap">Urutkan:</span>
+              <select
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
+                className="px-2 py-1 text-xs font-bold bg-slate-50 border border-slate-300 rounded-lg text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-500 cursor-pointer"
+                aria-label="Urutkan daftar produk"
+              >
+                <option value="default">Default</option>
+                <option value="name_asc">Nama Produk (A–Z)</option>
+                <option value="name_desc">Nama Produk (Z–A)</option>
+                <option value="category_asc">Kategori (A–Z)</option>
+                <option value="category_desc">Kategori (Z–A)</option>
+              </select>
+            </label>
+
+            <span className="text-[10px] font-semibold text-slate-500 shrink-0 whitespace-nowrap">
+              {filteredProducts.length} barang cocok
+            </span>
           </div>
         </div>
       </div>
@@ -960,8 +1058,48 @@ export const StokKategoriView: React.FC = () => {
             <thead>
               <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold text-[11px]">
                 <th className="py-2 px-2.5">Kode SKU / Barcode</th>
-                <th className="py-2 px-2.5">Nama Produk</th>
-                <th className="py-2 px-2.5">Kategori</th>
+                <th className="py-2 px-2.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSortBy((prev) => (prev === 'name_asc' ? 'name_desc' : 'name_asc'))
+                    }
+                    className={`inline-flex items-center gap-1 hover:text-teal-700 transition cursor-pointer ${
+                      sortBy === 'name_asc' || sortBy === 'name_desc' ? 'text-teal-700 font-extrabold' : ''
+                    }`}
+                    title="Klik untuk mengurutkan menurut nama produk"
+                  >
+                    <span>Nama Produk</span>
+                    {sortBy === 'name_asc' ? (
+                      <ChevronUp className="w-3.5 h-3.5" />
+                    ) : sortBy === 'name_desc' ? (
+                      <ChevronDown className="w-3.5 h-3.5" />
+                    ) : (
+                      <ArrowUpDown className="w-3 h-3 text-slate-400" />
+                    )}
+                  </button>
+                </th>
+                <th className="py-2 px-2.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSortBy((prev) => (prev === 'category_asc' ? 'category_desc' : 'category_asc'))
+                    }
+                    className={`inline-flex items-center gap-1 hover:text-teal-700 transition cursor-pointer ${
+                      sortBy === 'category_asc' || sortBy === 'category_desc' ? 'text-teal-700 font-extrabold' : ''
+                    }`}
+                    title="Klik untuk mengurutkan menurut kategori"
+                  >
+                    <span>Kategori</span>
+                    {sortBy === 'category_asc' ? (
+                      <ChevronUp className="w-3.5 h-3.5" />
+                    ) : sortBy === 'category_desc' ? (
+                      <ChevronDown className="w-3.5 h-3.5" />
+                    ) : (
+                      <ArrowUpDown className="w-3 h-3 text-slate-400" />
+                    )}
+                  </button>
+                </th>
                 <th className="py-2 px-2.5 text-right">HPP (Modal)</th>
                 <th className="py-2 px-2.5 text-right">Harga Jual</th>
                 <th className="py-2 px-2.5 text-right">Laba Satuan</th>

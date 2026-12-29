@@ -3748,7 +3748,46 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const updateProduct = (updated: Product) => {
     const { product } = normalizeProductRecord(updated);
-    setProducts((prev) => prev.map((p) => (p.id === product.id ? product : p)));
+    const others = products.filter((p) => p.id !== product.id);
+    const matchingDuplicates = others.filter(
+      (item) => findMatchingProductIndex([item], product) >= 0
+    );
+
+    if (matchingDuplicates.length > 0) {
+      let merged = product;
+      for (const dup of matchingDuplicates) {
+        merged = mergeProductRecords(dup, merged, {
+          hppMode: 'weighted',
+          preferIncomingPrice: true,
+        });
+      }
+      const preferred: Product = {
+        ...merged,
+        id: product.id,
+        name: product.name,
+        category: product.category,
+        unit: product.unit,
+        minStock: product.minStock,
+      };
+      const dupIds = new Set(matchingDuplicates.map((d) => d.id));
+      const nextRaw = products
+        .filter((p) => !dupIds.has(p.id))
+        .map((p) => (p.id === product.id ? preferred : p));
+      const deduped = deduplicateProducts(nextRaw);
+      setProducts(deduped.products);
+      try {
+        localStorage.setItem('jufat_products', JSON.stringify(deduped.products));
+      } catch {
+        // ignore storage errors
+      }
+      const syncedTarget = deduped.products.find((p) => p.id === preferred.id) || preferred;
+      syncProductInCart(syncedTarget);
+      return;
+    }
+
+    const nextRaw = products.map((p) => (p.id === product.id ? product : p));
+    const deduped = deduplicateProducts(nextRaw);
+    setProducts(deduped.products);
     syncProductInCart(product);
   };
 
@@ -4479,7 +4518,8 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const data = JSON.parse(jsonStr);
       if (data.storeProfile) setStoreProfile(data.storeProfile);
       if (data.products && Array.isArray(data.products)) {
-        setProducts(data.products.map((p: Product) => normalizeProductRecord(p).product));
+        const normalized = data.products.map((p: Product) => normalizeProductRecord(p).product);
+        setProducts(deduplicateProducts(normalized).products);
       }
       if (data.categories) setCategories(data.categories);
       if (data.transactions) setTransactions(data.transactions);
@@ -4561,7 +4601,8 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         localStorage.setItem('jufat_store_profile', JSON.stringify(data.storeProfile));
       }
       if (data.products && Array.isArray(data.products)) {
-        const cleanProducts = data.products.map((p: Product) => normalizeProductRecord(p).product);
+        const normalized = data.products.map((p: Product) => normalizeProductRecord(p).product);
+        const cleanProducts = deduplicateProducts(normalized).products;
         setProducts(cleanProducts);
         localStorage.setItem('jufat_products', JSON.stringify(cleanProducts));
       }
